@@ -112,3 +112,16 @@ def test_a_move_that_cannot_be_forgotten_does_not_trap_it(monkeypatch):
         return ("yes_no", 3, "Give up?") if actions.CLOSE in app.touched else (None, 0, "Which move should be forgotten?", "learn")
     app, r = play(monkeypatch, {"do": "forget", "slot": 0}, game)
     assert app.touched[-1] == actions.CLOSE and r["end"] == "your_turn" and r["menu"] == "yes_no"
+
+
+def test_the_bag_is_seen_although_the_last_question_left_its_number(monkeypatch):
+    """After "Use next Pokemon?" the game still says 16 while the bag is open."""
+    def game(app):
+        n = len(app.touched)
+        if n == 0:
+            return "command", 1, "What will PSYDUCK do?"
+        if n < 4:
+            return "yes_no", 16, "What will PSYDUCK do?", ("bag", "pocket", "use")[n - 1]
+        return (None, 0, "JEV used one Poke Ball!") if len(app.held) < 3 else None
+    app, r = play(monkeypatch, {"do": "ball", "slot": 0}, game)
+    assert app.touched == [actions.BAG, actions.BALLS_POCKET, actions.ITEMS[0], actions.USE] and r["end"] == "over"

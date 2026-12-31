@@ -200,7 +200,9 @@ class Battle:
 
     def view(self):
         kind, n = self.menu()
-        sub = None if kind else self.submenu()
+        sub = self.submenu() if kind in (None, "yes_no") else None
+        if sub:                                      # the number of the last question stays while the bag covers it
+            kind = None
         t = self.story._u32(self.bs + 0x2C)
         me, foe = self.mon(0), self.mon(1)
         if me and foe:

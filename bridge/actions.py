@@ -332,7 +332,9 @@ class BattleAct(Reported):
                 app.release_all()
             return False
         kind, n = b.menu()
-        sub = None if kind else b.submenu()
+        sub = b.submenu() if kind in (None, "yes_no") else None
+        if sub:                                       # the number of the last question stays while the bag covers it
+            kind = None
         if sub:
             return self.in_submenu(app, b, sub)
         if self.asked in ("bag", "party"):
