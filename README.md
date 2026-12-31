@@ -1,10 +1,10 @@
 # An AI plays Pokémon Platinum by reading it
 
-[![The text the AI reads beside the real game](docs/demo.gif)](docs/video.mp4)
+[![The text the AI reads beside the real game](docs/demo.gif)](https://cdn.jsdelivr.net/gh/alektebel/poke-platinum@main/docs/video.mp4)
 
 It never looks at the screen. The game's memory becomes text: a map made of characters, what people say, who is fighting. Claude plans, a fast model called [Jev](https://typesafe.ai) makes every choice, and plain code does the walking and presses the buttons.
 
-**[Watch the video](docs/video.mp4)** (49 seconds, no sound).
+**[Watch the video](https://cdn.jsdelivr.net/gh/alektebel/poke-platinum@main/docs/video.mp4)** (49 seconds, no sound).
 
 ## How far it got
 
