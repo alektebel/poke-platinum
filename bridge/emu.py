@@ -11,7 +11,15 @@ from desmume.emulator import DeSmuME
 from bridge import actuator
 from bridge.keys import KEY_NAMES
 from bridge.memory import Memory
+from bridge.film import STEP, Film
+from bridge.rom import Rom
 from bridge.sensor import Sensor
+
+
+TURBO_DRAW = 8
+# Frames run from power-on before a savestate is loaded. A state saved with a 3D frame pending crashes DeSmuME
+# if this process has not drawn in 3D yet; the game's opening does so somewhere between frame 1200 and 2200.
+WARM_UP = 3000
 
 
 class Pending:
@@ -35,9 +43,13 @@ class EmuApp:
         self.queue = []
         self.queue_lock = threading.Lock()
         self.keypad = 0
+        self.touching = None
         self.memory = Memory(os.path.join(os.path.dirname(rom_path), "states", "memory.json"))
         self.sensor = Sensor(self)
         self.controller = None
+        self.film = None             # bridge.film.Film while a session is filmed
+        self.last_result = None      # outcome of the last bridge.actions controller
+        self.rom = Rom(rom_path)
         self._fps = 0.0
         self._last_png = None
         self._png_frame = -1
@@ -55,8 +67,11 @@ class EmuApp:
         self.boot()
         try:
             while not self.stopped:
-                if self.pending_state is not None and self.frame >= 30:
+                if self.pending_state is not None:
+                    self.turbo = True
+                if self.pending_state is not None and self.frame >= WARM_UP:
                     path, self.pending_state = self.pending_state, None
+                    self.turbo = False
                     try:
                         self.loadstate(path)
                         print(f"[jev] savestate loaded: {path}")
@@ -87,29 +102,47 @@ class EmuApp:
                 p.result = {"ok": False, "reason": f"exception:{type(e).__name__}:{e}"}
             p.done.set()
 
+    def _cycle(self, playing=True):
+        """One frame. In turbo only one in TURBO_DRAW is rendered: 3D scenes are most of the cost."""
+        shown = not self.turbo or (self.frame + 1) % (STEP if self.film else TURBO_DRAW) == 0
+        if not shown or self.win is None:
+            self.emu.skip_next_frame()
+        self.emu.cycle()
+        self.frame += 1
+        if shown and self.win is not None:
+            self.win.process_input()         # this overwrites the keypad and touch with the window's own
+            self.apply_keypad()
+            if self.touching:
+                self.emu.input.touch_set_pos(*self.touching)
+            self.win.draw()
+        if shown and (self.turbo or self.frame % 2 == 0):
+            self.capture_frame()
+            if self.film and self.frame % STEP == 0:
+                self.film.add(self._last_png, self.frame, playing)
+
+    def film_start(self, folder):
+        self.film_stop()
+        self.film = Film(folder)
+
+    def film_stop(self):
+        film, self.film = self.film, None
+        return film.close() if film else None
+
     def step(self):
         if self.controller is not None:
             try:
                 if self.controller.step(self):
                     self.controller = None
-            except Exception:
+            except Exception as e:
+                self.last_result = {"action": self.controller.name, "ok": False, "end": f"error: {type(e).__name__}: {e}"}
                 self.controller = None
                 self.keypad = 0
                 self.apply_keypad()
 
         self.drain_queue()
-        self.emu.cycle()
-        self.frame += 1
-
-        if self.win is not None:
-            if not self.turbo or self.frame % 6 == 0:
-                self.win.process_input()
-                self.win.draw()
-        else:
-            self.emu.skip_next_frame()
-
-        if self.frame % 2 == 0:
-            self.capture_frame()
+        self._cycle(self.controller is not None)
+        if self.turbo and self.controller is None and not self.queue and self.pending_state is None:
+            time.sleep(0.008)                # nobody is playing: do not burn a core
         if self.frame % 60 == 0:
             now = time.monotonic()
             dt = now - self._t0
@@ -147,12 +180,15 @@ class EmuApp:
     def release_all(self):
         self.keypad = 0
         self.apply_keypad()
+        self.touching = None
         self.emu.input.touch_release()
 
     def touch(self, x, y):
+        self.touching = (x, y)
         self.emu.input.touch_set_pos(x, y)
 
     def touch_release(self):
+        self.touching = None
         self.emu.input.touch_release()
 
     def run_frames(self, n):
@@ -160,14 +196,7 @@ class EmuApp:
             if self.stopped:
                 return
             self.drain_queue()
-            self.emu.cycle()
-            self.frame += 1
-            if self.win is not None:
-                if not self.turbo or self.frame % 6 == 0:
-                    self.win.process_input()
-                    self.win.draw()
-            if self.frame % 2 == 0:
-                self.capture_frame()
+            self._cycle()
 
     def capture_frame(self):
         with self._png_lock:
@@ -193,6 +222,7 @@ class EmuApp:
         return self._fps
 
     def shutdown(self):
+        self.film_stop()
         self.release_all()
         if self.win is not None:
             try:

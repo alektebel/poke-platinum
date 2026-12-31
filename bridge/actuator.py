@@ -1,3 +1,5 @@
+import os
+
 from bridge.keys import KEY_NAMES
 
 MAX_FRAMES = 3600
@@ -15,7 +17,7 @@ def execute(app, body):
             if key is None:
                 return {"ok": False, "reason": "bad_key"}
             frames = _int(body, "frames", 2)
-            app.press([key], frames=frames)
+            app.press([key], frames=frames, post_frames=_int(body, "post_frames", 2))
             return {"ok": True, "frame": app.frame}
 
         if action == "press":
@@ -80,6 +82,15 @@ def execute(app, body):
             app.loadstate(path)
             return {"ok": True, "file": path, "frame": app.frame}
 
+        if action == "film":
+            if body.get("stop"):
+                return {"ok": True, "film": app.film_stop()}
+            folder = os.path.normpath(str(body.get("folder", "")))
+            if not folder.startswith(os.path.join("logs", "rec") + os.sep):
+                return {"ok": False, "reason": "folder must be inside logs/rec"}
+            app.film_start(folder)
+            return {"ok": True, "folder": folder, "frame": app.frame}
+
         if action == "turbo":
             app.turbo = bool(body.get("on", True))
             return {"ok": True, "turbo": app.turbo}
@@ -98,6 +109,14 @@ def execute(app, body):
         if action == "advance_dialog":
             from bridge.controllers import DialogController
             return _start_controller(app, DialogController(body))
+
+        if action in ("go_to", "talk", "choose", "choose_starter", "battle"):
+            from bridge import actions
+            cls = {"go_to": actions.GoTo, "talk": actions.Talk, "choose": actions.Choose,
+                   "choose_starter": actions.ChooseStarter,
+                   "battle": actions.BattleAct}[action]
+            app.last_result = None
+            return _start_controller(app, cls(body))
 
         if action == "walk_to":
             from bridge.controllers import WalkController

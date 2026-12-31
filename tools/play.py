@@ -2,11 +2,12 @@
 """play.py — thin CLI client for the jev-platinum bridge."""
 import io
 import json
+import os
 import sys
 import time
 import urllib.request
 
-BASE = "http://127.0.0.1:7790"
+BASE = f"http://127.0.0.1:{os.environ.get('PLATINUM_PORT', '7790')}"
 
 
 def cmd(body, timeout=30):

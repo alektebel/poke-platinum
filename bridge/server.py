@@ -21,6 +21,29 @@ class BridgeState:
         self.experiment = None  # set by run_bridge when --record is passed
 
 
+def view(app):
+    """The game as text: ASCII map and places, dialog, party, open screen, last action's outcome."""
+    from bridge.battle import Battle
+    from bridge.story import Story
+    from bridge.world import NotInField, World
+    read = app.sensor._read
+    out = {"frame": app.frame, "controller": app.controller.name if app.controller else None,
+           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None}
+    try:
+        s = Story(read)
+        out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex())
+        b = Battle(read, app.rom)
+        if b.ok:
+            out["battle"] = b.view()
+            return out                           # the map is unloaded meanwhile
+        out["field"] = World(read, app.rom).view()
+    except NotInField as e:
+        out["note"] = str(e)
+    except Exception as e:                       # memory caught mid-change: ask again
+        out["note"] = f"unreadable: {type(e).__name__}: {e}"
+    return out
+
+
 def make_handler(state: BridgeState):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -60,6 +83,8 @@ def make_handler(state: BridgeState):
                                  "turbo": app.turbo, "controller": app.controller.name if app.controller else None})
             elif self.path == "/state":
                 self._json(200, app.sensor.snapshot())
+            elif self.path == "/view":
+                self._json(200, view(app))
             elif self.path == "/catalog":
                 self._json(200, state.catalog)
             elif self.path.startswith("/events"):
@@ -153,7 +178,7 @@ def _timeout_for(body):
     action = body.get("action", "")
     if action == "set_goal":
         return 10
-    if action in ("advance_dialog", "walk_to", "menu_navigate", "battle_fight"):
+    if action in ("advance_dialog", "walk_to", "menu_navigate", "battle_fight", "go_to", "talk", "choose", "choose_starter", "battle"):
         return 600
     if action in ("debug_scan", "debug_mark", "debug_diff"):
         return 300

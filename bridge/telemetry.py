@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 
-CONTROLLER_ACTIONS = {"advance_dialog", "walk_to", "menu_navigate", "battle_fight"}
+CONTROLLER_ACTIONS = {"advance_dialog", "walk_to", "menu_navigate", "battle_fight", "go_to", "talk", "choose", "choose_starter", "battle"}
 
 # attributes worth exposing from any live controller
 _CTRL_ATTRS = ("ticks", "phase", "hold_dir", "origin", "fail", "taps", "taps_max",

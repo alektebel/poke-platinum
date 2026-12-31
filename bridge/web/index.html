@@ -108,6 +108,13 @@
     margin-top: 6px; background: #05070b; border: 1px solid var(--line); border-radius: 4px;
     padding: 8px; font-size: 11px; line-height: 1.45; overflow-x: auto; color: #a8b3c5;
   }
+  .side { display: flex; flex: 0 0 auto; gap: 0; }
+  .side > .panel { min-width: 0; }
+  #textbody { display: flex; gap: 16px; flex-wrap: wrap; max-height: 560px; overflow: auto; }
+  #textmap { margin: 0; font: 12px/1.05 var(--mono); letter-spacing: .12em; color: #7f8aa0; }
+  #textmap b { color: var(--acc); } #textmap b.me { color: var(--ok); } #textmap i { color: #2c3446; font-style: normal; }
+  #textplaces { font: 12px/1.5 var(--mono); flex: 1; min-width: 240px; }
+  #textplaces b { color: var(--acc); } #textplaces span { color: var(--dim); }
   .empty-note { color: var(--dim); font-style: italic; padding: 6px 2px; }
 </style>
 </head>
@@ -123,8 +130,17 @@
 
 <main>
   <div class="col left">
-    <div class="panel" style="flex:0 0 auto;">
-      <div id="screens"><img id="screenimg" alt="DS screens"></div>
+    <div class="side">
+      <div class="panel" style="flex:0 0 auto;">
+        <div id="screens"><img id="screenimg" alt="DS screens"></div>
+      </div>
+      <div class="panel" style="flex:1;">
+        <h2>what jev reads <span class="tag" id="textwhere">–</span></h2>
+        <div class="body" id="textbody">
+          <pre id="textmap"></pre>
+          <div id="textplaces"></div>
+        </div>
+      </div>
     </div>
     <div class="panel" style="flex:0 0 auto;">
       <h2>game state <span class="tag" id="scene">–</span></h2>
@@ -345,12 +361,36 @@ async function pollTelemetry() {
   } catch (e) { /* offline handled elsewhere */ }
 }
 
+/* ---------- the game as text ---------- */
+function mon(m) { return m ? `<b>${esc(m.species)}</b> L${m.level} ${m.hp}/${m.max_hp} <span>${esc(m.types.join("/"))} ${m.status === "ok" ? "" : esc(m.status)}</span>` : ""; }
+async function pollText() {
+  try {
+    const v = await jget("/view");
+    if (v.battle) {
+      const b = v.battle;
+      $("textwhere").textContent = "battle · " + b.against;
+      $("textmap").textContent = b.text || "";
+      $("textplaces").innerHTML = `<div>${mon(b.foe)}</div><div>${mon(b.me)}</div>` + (b.me ? b.me.moves : []).map(m =>
+        `<div>· ${esc(m.name)} <span>${esc(m.type || "")} power ${m.power || "–"} · ${m.pp} left${m.effect === undefined ? "" : " · x" + m.effect}</span></div>`).join("");
+    } else if (v.field) {
+      const f = v.field, map = f.rows.join("\n");
+      $("textwhere").textContent = f.map.name;
+      $("textmap").innerHTML = esc(map).replace(/&[a-z]+;|[@A-Za-z#]/g, c => c === "@" ? '<b class="me">@</b>' : c === "#" ? "<i>#</i>" : c.length > 1 ? c : `<b>${c}</b>`);
+      $("textplaces").innerHTML = f.places.map(p => `<div><b>${esc(p.label)}</b> ${esc(p.what)} <span>${p.steps === null ? "no way there" : p.steps + " steps"}</span></div>`).join("");
+    } else {
+      $("textwhere").textContent = "no map";
+      $("textmap").textContent = ""; $("textplaces").textContent = v.note || "";
+    }
+  } catch (e) { /* offline handled elsewhere */ }
+}
+
 /* ---------- loop ---------- */
 async function tick() {
   await Promise.allSettled([pollState(), pollEvents(), pollTelemetry()]);
 }
 setInterval(tick, 800);
 setInterval(pollScreen, 900);
+setInterval(pollText, 1000);
 tick();
 pollScreen();
 </script>

@@ -47,13 +47,64 @@ System 2 declares the main goal with either:
 {"action": "walk_to", "x": 3, "z": 5, "goal": "walk to the stairs"}
 ```
 
+## Playing from text only (Jev)
+
+The game is turned into text from its memory, so nothing has to be recognised in the image:
+
+- `bridge/world.py` — ASCII map (`@` player, `#` wall, `"` tall grass, `~` water, letters = places) plus a list of
+  the places with their distance, and the shortest walk to each (ledges, one-way tiles, people)
+- `bridge/story.py` — dialog text, open menus, the party; `bridge/battle.py` — both Pokémon, moves, battle menus
+- `bridge/rom.py` — terrain and move data read from the ROM
+- `bridge/actions.py` — what the code does alone: `go_to`, `talk`, `choose`, `choose_starter`, `battle`
+- `GET /view` returns all of it; the dashboard shows it next to the screen as "what jev reads"
+
+`brain/agent.py` decides, in four layers:
+
+| Layer | Who | Decides |
+|---|---|---|
+| Big goal | Claude Opus (`BIG_MODEL`, about 4 s, once) | e.g. "get the first Pokémon" |
+| Local goals | Claude Sonnet (`LIGHT_MODEL`, about 6 s) | 3 to 6 small steps, each with a check the code can verify |
+| Choice | Jev (about 0.2 s) | which place, which answer, which move |
+| Movement | code | the route and the buttons |
+
+Claude is asked through `claude -p`, so it needs Claude Code logged in and uses that plan's quota. If it fails, Qwen on
+QDivZero answers. For Qwen only: `BIG_MODEL=unlimited:qwen/qwen4-35b LIGHT_MODEL=unlimited:qwen/qwen-3.8-27b`.
+
+The light model plans again when somebody says something new, a road stays closed, Jev is unsure or nothing new happens.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install py-desmume pillow httpx pytest
+tools/bridge.sh rom/states/bedroom.ds0             # bridge on a virtual display on this computer
+tools/torre.sh rom/states/bedroom.ds0              # or on another computer (address in .remote.env), with port 7790 forwarded
+.venv/bin/python -m brain.agent --until party:1    # needs JEV_TOKEN, and claude or QDIV_key
+.venv/bin/python -m brain.agent --resume           # go on with the saved plan
+tools/session.sh starter "map:Sandgem Town" try2   # all of it unattended: load, play, save the game, stop
+.venv/bin/python -m pytest -q tests                # no ROM needed
+```
+
+Not handled yet: choosing the next Pokémon after one faints, replacing a move, the bag (balls, potions), the
+Pokémon Center and shops as goals of their own, evolution, double battles.
+
+## Recording and benchmark
+
+`tools/session.sh` films the game and keeps every decision in `logs/rec/NAME/`: `game.mkv` with the game frame of each picture in `frames.txt`, `events.jsonl` (what was asked, the options, the choice and its probabilities, goals, dialog, tokens, seconds and list price of every model call) and screenshots in `shots/`.
+
+    python -m tools.make_video NAME          # logs/rec/NAME/video.mp4: the game beside the map, the choices, the goals and the cost
+    tools/freeze.sh                          # copy the code to .bench/, so edits do not change a race that is running
+    cd .bench && tools/race.sh race1 bedroom party:1 3 400     # 3 rounds, at most 400 s each; teams: claude sonnet qwen codex mistral
+    python -m tools.benchmark                # how many got there, time, choices, plans and cost per team
+
+- Planning models are `claude:...` (`claude -p`), `codex:...` (`codex exec`, read-only), `vibe:...` (Mistral) or `unlimited:...` (QDivZero). Jev makes the choices in all teams.
+- The cost is the pay-as-you-go list price, to compare models; a subscription does not charge it. Prices, with source and date, are in `brain/prices.json`; `claude -p` reports its own.
+- `PLATINUM_PORT=7791` runs a second emulator beside the first.
+
 ## Status
 
 - Bridge, input injection, touch, savestates, screenshots: working
 - Sensor RAM map: wired and verified against live gameplay
-  - `sFieldSystem` static (0x021BF680) → FieldSystem → Location / PlayerAvatar / MapObject
+  - `sFieldSystem` static (0x021BF680, or 0x021C07DC while a battle reuses it) → FieldSystem → Location / PlayerAvatar / MapObject
   - `/state` returns scene, map id, player grid x/z/facing, gender
-  - Party block in the SaveData body: located at starter acquisition (TODO)
+  - Party: entry 2 of the SaveData body, decrypted in `bridge/story.py`
 - Intro automation: title → Rowan script → bedroom driven by `tools/driver.py`
   (note: intro touch boxes need ≥10-frame key holds; bottom screen starts at
   composite row 196 of 388)
@@ -72,5 +123,5 @@ FS+0x0C SaveData*   FS+0x1C Location*   FS+0x38 MapObjectManager*   FS+0x3C Play
 Location:    mapHeaderID@0  warpId@4  x@8  z@0xC  facing@0x10
 PlayerAvatar: gender@0x20   MapObject*@0x30
 MapObject:   facingDir@0x28  x@0x64  y@0x68  z@0x6C  pos.fx32@0x70
-sSaveDataPtr (0x021C0794) -> SaveData*  (body @+0x14; party page TBD)
+sSaveDataPtr (0x021C0794) -> SaveData*  (body @+0x14; page table @+0x20024, party = entry 2)
 ```

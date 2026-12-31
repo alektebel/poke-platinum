@@ -16,3 +16,11 @@ __pycache__/
 *.7z
 
 experiments/
+
+.venv/
+
+# private address of the computer that runs the emulator
+.remote.env
+
+# frozen copy of the code for benchmarks
+.bench/
