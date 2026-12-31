@@ -11,10 +11,13 @@ import sys
 import time
 
 from brain import jev_api as jev
+from urllib.parse import quote
+
 from brain.cost import Meter
 from brain.diary import Diary
 from brain.goals import CHECKS, OUTSIDE, clean_goal, is_done
-from brain.llm import BIG, LIGHT, LLM, LLMError
+from brain.llm import BATTLE, BIG, LIGHT, LLM, LLMError
+from brain.nuzlocke import Nuzlocke
 from tools.play import cmd, get
 
 TRUST = ("Trust what characters say in the journal over your memory of the game: your memory of this story is often wrong. "
@@ -25,7 +28,8 @@ Answer only JSON: {{"goal": str, "why": str, "done": {{...}}}}
 {CHECKS}"""
 LIGHT_SYS = f"""You split a big goal of Pokemon Platinum into 3 to 6 small local goals, in order, for a fast player that can only:
 walk to a place on the current map, go through doors, stairs and exits, talk to people, look at objects, answer menus,
-and look for wild Pokemon in tall grass, to catch them with balls from the bag or to gain experience. It cannot buy in shops yet.
+and look for wild Pokemon in tall grass, to catch them with balls from the bag or to gain experience. It can buy in a Poke Mart: go in and talk to a clerk
+behind the counter; what to buy is decided there, with the prices in sight. It can use potions in battle.
 The first local goal must be doable right now from the current map. One goal per door or exit on the way.
 Keep a previous local goal that is not done yet, unless the journal shows it is no longer needed.
 If someone went into a building or asks you to come, follow them in and look for them there, upstairs too.
@@ -37,17 +41,35 @@ WIN = "Which action is best this turn to win the battle and keep the player's Po
 CATCH = ("Catching this wild Pokemon is worth more than winning, but balls are few and each miss wastes one. If it faints it is lost. "
          "While an attack leaves it alive and raises the chance of a ball, attack first. Throw a ball when its chance is above 60%, when every attack "
          "may make it faint, or when the player's own Pokemon is about to faint. Which action now?")
+NUZ = (" In this run a Pokemon that faints is dead for good, so keeping it alive comes first. Take the safest useful action.")
+# measured on 14 situations: with the plan first and what was already done, Jev follows it 14 of 14 times, against 11 with the full battle state
+PLAN = ("Which action does the battle plan order now? Follow the plan exactly, minding its HP limits and what was already done. "
+        "Only if the plan does not cover this moment, take the safest useful action.")
+BATTLE_SYS = """You are the tactician of a Nuzlocke run of Pokemon Platinum. A fast player will play this battle turn by turn with your plan in sight;
+it cannot ask you anything. Say which action to repeat, at which HP to change Pokemon or run, and when to throw a ball if catching is possible.
+Use only the actions listed. Moves are judged by the damage given. Never risk a faint for experience. At most 60 words, plain and concrete.
+Answer only JSON: {"plan": str}"""
+SHOP_SYS = """You do the shopping in Pokemon Platinum. You get the goals, party, bag, money and what this clerk sells with prices.
+Choose what helps most until the next town: usually healing items for hard battles, and balls if new Pokemon are wanted. Keep some money.
+Buy nothing if nothing is useful. The total must not be above the money.
+Answer only JSON: {"buy": [{"item": "<exact name>", "count": int}], "why": str}"""
 LOW = 0.45          # below this Jev's choice is not trusted and the light model is asked to plan again
 
 
 class Agent:
-    def __init__(self, mission, until=None, big=None, light=None, fast=None, say=print, diary=None):
+    def __init__(self, mission, until=None, big=None, light=None, fast=None, say=print, diary=None,
+                 nuz=None, tactics=None, game_minutes=None, usd=None):
         self.mission, self.until, self.say = mission, until, say
         self.big_llm, self.light_llm = big or LLM(BIG, think=True), light or LLM(LIGHT, think=False)
         self.jev = fast or jev.JeVClient()
         self.diary = diary or Diary()
         self.dex = None               # last Pokedex count
         self.meter = Meter()
+        self.nuz, self.game_minutes, self.usd = nuz, game_minutes, usd
+        self.battle_llm = tactics or LLM(BATTLE, think=False)
+        self.battle_llm.on_call = lambda *a: self.called("battle plans", *a)
+        self.place, self.ended, self.stuck_leads = "?", None, set()
+        self.played = 0             # frames used by actions; the game also runs while a model thinks, and that does not count
         self.big_llm.on_call = lambda *a: self.called("big goal", *a)
         self.light_llm.on_call = lambda *a: self.called("local goals", *a)
         self.big, self.local, self.journal = None, [], []
@@ -66,6 +88,8 @@ class Agent:
 
     def save(self, path):
         d = {k: getattr(self, k) for k in self.KEEP}
+        if self.nuz:
+            d["nuzlocke"] = self.nuz.dump()
         d.update(tried=[[*k, v] for k, v in self.tried.items()], seen=sorted(self.seen), journal=self.journal[-200:])
         with open(path + ".tmp", "w") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
@@ -77,8 +101,11 @@ class Agent:
             setattr(self, k, d.get(k, getattr(self, k)))
         self.tried = {tuple(t[:3]): t[3] for t in d["tried"]}
         self.seen = set(d["seen"])
+        if self.nuz:
+            self.nuz.load(d.get("nuzlocke"))
         self.replan = None if self.local else "resumed"
-        cmd({"action": "set_goal", "text": self.big["goal"], "note": self.big["why"]})
+        if self.big:
+            cmd({"action": "set_goal", "text": self.big["goal"], "note": self.big["why"]})
 
     # -- bridge ------------------------------------------------------------
     def view(self):
@@ -95,6 +122,7 @@ class Agent:
         while time.time() - t0 < seconds:
             if json.loads(get("/ping"))["controller"] is None:
                 v = self.view()
+                self.played += (v["last_result"] or {}).get("frames") or 0
                 self.diary.add("action", did=body, result=v["last_result"])
                 return v
             time.sleep(0.03)
@@ -104,6 +132,7 @@ class Agent:
     def press(self, key, wait=30):
         cmd({"action": "tap", "key": key, "frames": 6})
         cmd({"action": "wait", "frames": wait}, timeout=60)
+        self.played += 6 + wait
 
     def called(self, role, model, usage, seconds, error):
         usd = self.meter.add(role, model, usage, seconds, ok=not error)
@@ -120,11 +149,16 @@ class Agent:
 
     def facts(self, v):
         f = v["field"]
-        out = [f"MISSION: {self.mission}", f"PARTY: {json.dumps(v['party']) if v['party'] else 'no Pokemon yet'}"]
+        party = [{k: x for k, x in m.items() if k != "pid"} for m in v["party"]]
+        out = [f"MISSION: {self.mission}", f"PARTY: {json.dumps(party) if party else 'no Pokemon yet'}"]
+        if self.nuz:
+            out.insert(1, self.nuz.facts(v["party"]))
         if v.get("pokedex"):
             out.append(f"POKEDEX: {v['pokedex']['caught']} species caught ({', '.join(v['pokedex'].get('have', [])[-60:])}), {v['pokedex']['seen']} seen")
         if v.get("bag") is not None:
             out.append(f"BAG: {json.dumps(v['bag']) if v['bag'] else 'nothing useful'}" + ("" if v["bag"].get("balls") else " (no balls: nothing can be caught)"))
+        if v.get("trainer"):
+            out.append(f"MONEY: {v['trainer']['money']}, BADGES: {v['trainer']['badges']}")
         if f:
             out.append(f"CURRENT MAP: {f['map']['name']}")
             out.append("PLACES ON THIS MAP:\n" + "\n".join(f"- {p['what']} ({p['steps']} steps)" + self.history(f, p) for p in f["places"] if p["steps"] is not None))
@@ -156,6 +190,7 @@ class Agent:
                 self.note("big goal done", self.big["goal"])
             self.stats["big"] += 1
             facts = self.facts(v)
+            self.diary.add("asking", role="big")
             self.big = self.big_llm.ask(BIG_SYS, facts, clean_goal)
             self.diary.add("big_goal", goal=self.big, prompt=facts, **self.big_llm.last)
             self.since = {"talked": [], "heard": []}
@@ -180,6 +215,7 @@ class Agent:
         if self.local:
             user += "\nPREVIOUS LOCAL GOALS, keep them if still right:\n" + "\n".join(f"- {g['goal']}" for g in self.local)
         user += "\n\nREAL NAMES OF OUTDOOR MAPS: " + ", ".join(OUTSIDE)
+        self.diary.add("asking", role="light")
         try:
             self.local = self.light_llm.ask(LIGHT_SYS, user, check)
             self.diary.add("local_goals", why=why, goals=self.local, prompt=user, **self.light_llm.last)
@@ -242,6 +278,9 @@ class Agent:
                     elif doing and not self.replan:
                         self.replan = f'going to {doing} only repeated what was heard before: "{t[:160]}". That way is closed for now: do what was said, or try something else'
 
+            if r.get("end") == "shop" and v.get("shop"):
+                self.shopping(v)
+                continue
             if r.get("end") != "question":
                 return v, said
             opts = r["menu"]["options"]
@@ -251,6 +290,35 @@ class Agent:
             self.note("answered", f"{opts[int(pick)]} ({conf:.2f})")
             self.act({"action": "choose", "index": int(pick)})
         return v, said
+
+    def shopping(self, v):
+        items, money = {i["name"]: i for i in v["shop"]["items"]}, (v.get("trainer") or {}).get("money", 0)
+        user = self.facts(v) + "\n\nSMALL GOALS: " + "; ".join(g["goal"] for g in self.local) + f"\nMONEY: {money}\nFOR SALE: " + ", ".join(f"{n} {i['price']}" for n, i in items.items())
+
+        def check(d):
+            buy = []
+            for x in d.get("buy") or []:
+                if x.get("item") not in items:
+                    raise ValueError(f"{x.get('item')!r} is not for sale here")
+                if int(x.get("count", 0)) > 0:
+                    buy.append({"id": items[x["item"]]["id"], "name": x["item"], "count": min(99, int(x["count"]))})
+            total = sum(items[b["name"]]["price"] * b["count"] for b in buy)
+            if total > money:
+                raise ValueError(f"that costs {total}, but there is only {money}")
+            return {"buy": buy, "why": str(d.get("why", ""))[:300]}
+        self.diary.add("asking", role="light")
+        try:
+            plan = self.light_llm.ask(SHOP_SYS, user, check)
+        except LLMError as e:
+            self.say(f"  no shopping list: {e}")
+            plan = {"buy": [], "why": "no answer"}
+        self.diary.add("shopping", plan=plan, prompt=user, **self.light_llm.last)
+        v = self.act({"action": "buy", "items": plan["buy"]}, seconds=300)
+        r = v["last_result"] or {}
+        names = {b["id"]: b["name"] for b in plan["buy"]}
+        self.idle = 0
+        self.note("bought", ", ".join(f"{n} {names.get(i, i)}" for i, n in r.get("bought") or []) or f"nothing ({plan['why'][:80]})")
+        self.replan = self.replan or "the shopping is done"
 
     def decide(self, v):
         f = v["field"]
@@ -285,7 +353,9 @@ class Agent:
                 self.since["talked"].append(p["what"])
             v2, said = self.listen(f"{p['what']} in {here}")
         t = self.tried.setdefault((f["map"]["id"], p["x"], p["z"]), {"n": 0, "said": "", "end": ""})
-        t["n"] += 1
+        # a battle on the way says nothing about the place itself: after three of them a door would look closed
+        if not (r["end"] == "app_opened" or p["then"] == "enter" and v2.get("battle")):
+            t["n"] += 1
         t["stale"] = bool(said) and all(x in known for x in said)
         t["end"], t["said"] = r["end"].replace("_", " "), " ".join(said)[:300] or t["said"]
         self.idle += 1
@@ -308,6 +378,8 @@ class Agent:
         if not self.until:
             return False
         kind, _, x = self.until.partition(":")
+        if kind == "balls":
+            return sum(((v.get("bag") or {}).get("balls") or {}).values()) >= int(x)
         if kind in ("seen", "caught"):
             return bool(v.get("pokedex")) and v["pokedex"][kind] >= int(x)
         return len(v["party"]) >= int(x) if kind == "party" else bool(v["field"]) and v["field"]["map"]["name"].lower() == x.lower()
@@ -324,7 +396,14 @@ class Agent:
                 self.save(self.keep)
             v = self.view()
             if v["field"]:
-                self.seen.add(v["field"]["map"]["name"])
+                self.place = v["field"]["map"]["name"]
+                self.seen.add(self.place)
+                if self.nuz:
+                    self.nuz.visit(self.place)
+            self.ended = self.enough()
+            if self.ended:
+                self.say(self.ended)
+                break
             if v.get("pokedex") and v["pokedex"] != self.dex:
                 self.dex = v["pokedex"]
                 self.say(f"   pokedex: {self.dex['seen']} seen, {self.dex['caught']} caught")
@@ -344,6 +423,8 @@ class Agent:
                 self.note("local goal done", self.local.pop(0)["goal"])
                 self.idle = 0
                 self.show_goal()
+            if self.living_first(v):
+                continue
             if self.idle >= 5:
                 self.replan = f"{self.idle} actions without anything new"
                 self.idle = 0
@@ -372,58 +453,159 @@ class Agent:
             return self.battle(v)
         return False
 
+    def able(self, team, out=None):
+        """The ones that may fight: not fainted, not dead by the rules, not the one already out."""
+        return [m for m in team if m["hp"] and m["pid"] != out and not (self.nuz and m["pid"] in self.nuz.dead)]
+
+    def bury(self, team, by):
+        for m in self.nuz.bury(team, self.place, by) if self.nuz else []:
+            self.note("DEAD", f"{m['species']} L{m['level']}, killed by {by} in {self.place}")
+
+    @staticmethod
+    def about(m):
+        return f"{m['species']} level {m['level']}, {m['hp']}/{m['max_hp']} HP, moves: {', '.join(x['name'] for x in m['moves'])}"
+
+    def battle_plan(self, b, options, why, done=(), catch=False):
+        """The tested model says how to fight; Jev then plays the turns with its words in sight."""
+        me = {k: b["me"][k] for k in ("species", "level", "types", "hp", "max_hp", "status", "changed_stats")}
+        user = "\n\n".join((self.nuz.facts(b["team"]), f"PLACE: {self.place}", f"GOAL: {self.local[0]['goal'] if self.local else self.mission}",
+                            "CATCHING: " + ("ALLOWED, this is the only Pokemon that can ever be caught in this area. A bigger team is worth a lot" if catch else "not possible in this battle"),
+                            f"BATTLE against a {b['against']}: {json.dumps({'mine': me, 'rival': self.sides(b)['rival']}, ensure_ascii=False)}",
+                            "ACTIONS NOW:\n" + "\n".join(f"- {x}" for x in options.values()), f"DONE SO FAR IN THIS BATTLE: {', '.join(done) or 'nothing yet'}", f"WHY YOU ARE ASKED: {why}"))
+
+        def check(d):
+            if not str(d.get("plan", "")).strip():
+                raise ValueError("plan is empty")
+            return str(d["plan"]).strip()[:500]
+        self.stats["plans"] = self.stats.get("plans", 0) + 1
+        self.diary.add("asking", role="battle")
+        try:
+            plan = self.battle_llm.ask(BATTLE_SYS, user, check)
+        except LLMError as e:
+            self.say(f"  no battle plan: {e}")
+            return None
+        self.diary.add("battle_plan", plan=plan, why=why, prompt=user, **self.battle_llm.last)
+        self.say(f"  battle plan ({why}): {plan}")
+        return plan
+
     def battle(self, v):
         """Fight or catch to the end. Jev picks every action; the code reads the screen, works out the chances and touches the buttons."""
-        have = set((v.get("pokedex") or {}).get("have", []))
-        fainted = lost = False
-        self.stats.setdefault("battles", 0)
-        self.stats["battles"] += 1
-        started = False
+        self.stats["battles"] = self.stats.get("battles", 0) + 1
+        have, nuz = set((v.get("pokedex") or {}).get("have", [])), self.nuz
+        demo = started = fainted = lost = allowed = low = False
+        plan, mine, hp, worst, team, foe_name, done, plans, want = None, None, None, 0, [], "?", [], 0, None
+        heard, gave_up = [], False
         while time.time() < self.until_t:
             b = v["battle"]
-            r = v["last_result"] or {}
+            demo = demo or bool(b and b.get("demo"))
+            team = b["team"] if b and b["team"] and not demo else team
+            if b and b["foe"]:
+                foe_name = f"{b['foe']['species']} L{b['foe']['level']}"
             if b is None or not b["menu"]:
                 v = self.act({"action": "battle", "do": "none"})
+            elif b["menu"] == "yes_no" and b["asks"] == "change Pokemon" or b["menu"] == "party" and b["me"] and b["me"]["hp"] and not want:
+                out = b["me"]
+                options = {"no": "Keep " + self.about(out), **{f"send {m['pid']}": "Change to " + self.about(m) for m in self.able(team, out["pid"])}}
+                state = {"text": b["text"], "fighting_now": self.about(out), **({"battle_plan": plan} if plan else {})}
+                pick, conf = self.choose(state, "The rival is about to send its next Pokemon, named in the text. Which Pokemon should fight it? A much lower level "
+                                         "loses; types matter when levels are close.", options, about="send") if len(options) > 1 else ("no", 1.0)
+                self.say(f"  jev: next rival ({conf:.2f})   {options[pick]}")
+                want = pick[5:] if pick != "no" else None
+                v = self.act({"action": "battle", **({"do": "no"} if not want else {"do": "yes"} if b["menu"] == "yes_no" else {"do": "send", "pid": want})})
+            elif b["menu"] == "yes_no" and (b["asks"] or "").startswith("forget an old move"):
+                pick = self.new_move(b, team, " ".join(heard[-12:]))
+                gave_up = pick == "no"
+                v = self.act({"action": "battle", **({"do": "no"} if gave_up else {"do": "forget", "slot": int(pick[7:])})})
+            elif b["menu"] == "yes_no" and gave_up and (b["asks"] or "").startswith("give up"):
+                gave_up, v = False, self.act({"action": "battle", "do": "yes"})
             elif b["menu"] == "yes_no":
-                pick, conf = self.choose({"battle": self.sides(b), "text": b["text"]},
-                                         f"The game asks: {b['asks']}. {b['text'] or ''} What to answer?", {"yes": "Yes", "no": "No"})
+                state = {"battle": self.sides(b), "text": b["text"], **({"battle_plan": plan} if plan else {})}
+                pick, conf = self.choose(state, f"The game asks: {b['asks']}. {b['text'] or ''} What to answer?", {"yes": "Yes", "no": "No"})
                 self.say(f"  jev: {b['asks']}? {pick} ({conf:.2f})")
                 v = self.act({"action": "battle", "do": pick})
+            elif b["menu"] == "party" and want and b["me"] and b["me"]["hp"]:
+                pid, want = want, None
+                v = self.act({"action": "battle", "do": "send", "pid": pid})
             elif b["menu"] == "party":
-                fainted = True
-                team = {f"send {i}": f"{m['species']} level {m['level']}, {m['hp']}/{m['max_hp']} HP, moves: {', '.join(x['name'] for x in m['moves'])}"
-                        for i, m in enumerate(b["team"]) if m["hp"] and i}
-                if not team:
-                    self.say(f"no Pokemon to send: {b['team']}")
-                    return False
-                pick, conf = self.choose(self.sides(b), "The player's Pokemon fainted. Which one goes next against this rival?", team, about="send")
-                self.say(f"  jev: {pick} ({conf:.2f})   {team[pick]}")
-                v = self.act({"action": "battle", "do": "send", "slot": int(pick[5:])})
+                fainted, want = True, None
+                done.append("a Pokemon fainted")
+                self.bury(team, foe_name)
+                options = {f"send {m['pid']}": self.about(m) for m in self.able(team)}
+                if not options:
+                    self.say("no Pokemon left that may fight")
+                    return bool(nuz)
+                pick, conf = self.choose({**self.sides(b), **({"battle_plan": plan} if plan else {})},
+                                         "The player's Pokemon fainted. Which one goes next against this rival?", options, about="send")
+                self.say(f"  jev: next ({conf:.2f})   {options[pick]}")
+                v = self.act({"action": "battle", "do": "send", "pid": pick[5:]})
             else:
-                new = bool(b["foe"]) and b["foe"]["species"] not in have
-                catch = bool(b["balls"]) and (new or len(v["party"]) < 2)
+                me, foe = b["me"], b["foe"]
                 if not started:
                     started = True
-                    self.note("battle", f"{b['against']}: {b['me']['species']} L{b['me']['level']} against {b['foe']['species']} L{b['foe']['level']}"
-                              + (" (not caught yet)" if new and b["can_run"] else ""))
-                pick, conf = self.choose({**self.sides(b), "goal": self.local[0]["goal"] if self.local else self.mission}, CATCH if catch else WIN,
-                                         self.battle_options(b, catch), about="move")
-                me, foe = b["me"], b["foe"]
+                    new = foe["species"] not in have
+                    wild = b["against"] != "trainer"
+                    allowed = wild and (nuz.may_catch(self.place, foe["species"], have, b["balls"]) if nuz else new or len(v["party"]) < 2)
+                    self.note("battle", f"{b['against']}: {me['species']} L{me['level']} against {foe['species']} L{foe['level']}"
+                              + ((" (the one Pokemon to catch in this area)" if nuz else " (not caught yet)" if new else "") if allowed else ""))
+                changed = mine not in (None, me["pid"])
+                if changed or hp is None:
+                    worst = 0
+                elif me["hp"] < hp:
+                    worst = max(worst, round(100 * (hp - me["hp"]) / me["max_hp"]))
+                mine, hp = me["pid"], me["hp"]
+                catch = bool(allowed and b["balls"])
+                options, state, ask = self.battle_options(b, catch), {**self.sides(b), "goal": self.local[0]["goal"] if self.local else self.mission}, CATCH if catch else WIN
+                if worst:
+                    state["hardest_hit_taken"] = f"{worst}% of the player's full HP"
+                if nuz:
+                    changes = {f"switch {m['pid']}": f"Change to {self.about(m)}. The rival attacks it as it comes in" for m in self.able(team, me["pid"])}
+                    if me["pid"] in nuz.dead:
+                        if not changes and not b["can_run"]:
+                            nuz.over = "no living Pokemon left"
+                            return True
+                        options = changes or {"run": "Run away"}
+                    options = {**options, **changes}
+                    weak = me["hp"] < .35 * me["max_hp"] and not low
+                    low = low or weak
+                    why = ("a hard battle starts" if plan is None and (not wild or catch or foe["level"] >= me["level"] - 1 or me["hp"] < me["max_hp"] / 2)
+                           else "another Pokemon of yours is fighting now" if plan and changed else "your Pokemon is low on HP" if weak else None)
+                    if why and len(options) > 1 and plans < 6:
+                        new_plan, plans = self.battle_plan(b, options, why, done, catch), plans + 1
+                        plan, done = new_plan or plan, [] if new_plan else done
+                    if plan:
+                        pct = lambda m: f"{m['species']} {m['hp']}/{m['max_hp']} HP ({round(100 * m['hp'] / m['max_hp'])}%), status {m['status']}"      # noqa: E731
+                        state, ask = {"battle_plan": plan, "done_so_far": done or "nothing yet", "now": f"{pct(me)} against {pct(foe)}",
+                                      "hardest_hit_taken": f"{worst}% of its full HP"}, PLAN
+                    else:
+                        ask += NUZ
+                pick, conf = self.choose(state, ask, options, about="move") if len(options) > 1 else (next(iter(options)), 1.0)
                 self.say(f"  jev: {pick} ({conf:.2f})   {me['species']} {me['hp']}/{me['max_hp']}  {foe['species']} {foe['hp']}/{foe['max_hp']}")
-                v = self.act({"action": "battle", "do": "run"} if pick == "run" else {"action": "battle", "do": pick.split()[0], "slot": int(pick.split()[1])})
+                do, _, arg = pick.partition(" ")
+                done.append({"ball": "threw a ball: it missed", "run": "tried to run: it failed", "switch": f"changed from {me['species']} to another", "heal": "healed with an item"}.get(do)
+                            or next((m["name"] for m in me["moves"] if str(m["slot"]) == arg), pick))
+                v = self.act({"action": "battle", "do": do, **({"pid": arg} if do == "switch" else {"item": int(arg), "pid": me["pid"]} if do == "heal" else {"slot": int(arg)} if arg else {})})
             r = v["last_result"] or {}
             for t in r.get("said") or []:
+                heard.append(" ".join(t.split()))
                 if not t.startswith("What will"):
                     self.say("     " + t.replace("\n", " "))
                     got = re.search(r"Gotcha!\s+(.+) was caught", t)
-                    if got:
-                        self.note("caught", got[1].title())
-                        self.idle, self.replan = 0, f"{got[1].title()} was caught"
-                    lost = lost or "blacked out" in t or "whited out" in t
+                    if got and not demo:
+                        name = foe_name.rsplit(" L", 1)[0]
+                        self.note("caught", name)
+                        self.idle, self.replan = 0, f"{name} was caught"
+                        if nuz:
+                            nuz.caught(self.place, name)
+                    lost = lost or bool(re.search(r"(black|whit)ed\s+out", t))
                     self.diary.add("battle_text", text=t.replace("\n", " "), battle=v["battle"] and self.sides(v["battle"]))
             if r.get("end") in ("over", "app_opened"):
                 p = v["party"][0] if v["party"] else None
                 self.note("battle ended", f"{p['species']} L{p['level']} has {p['hp']}/{p['max_hp']} HP" if p else "")
+                if nuz:
+                    nuz.battle_over()
+                self.bury([{**m, "hp": 0} for m in team] if lost else v["party"], foe_name)      # after a defeat the game heals them at once
+                if nuz and lost:
+                    nuz.over = f"lost the battle against {foe_name}"
                 if lost or fainted or p and p["hp"] < p["max_hp"] / 2:       # an easy win changes nothing in the plan
                     self.replan = self.replan or ("the battle was lost" if lost else "a Pokemon fainted" if fainted else "the first Pokemon is low on HP after a battle")
                 return True
@@ -431,6 +613,51 @@ class Agent:
                 self.say(f"battle control lost: {r}")
                 return False
         return True
+
+    def new_move(self, b, team, text):
+        """Which of its four moves a Pokemon forgets for a new one: "forget <slot>", or "no" to stay as it is."""
+        who, name = (re.findall(r"([^.!?]+?) wants to learn the move (.+?)\.", text) or [("", "")])[-1]
+        mon = next((m for m in team if m["species"].lower() == who.strip().lower()), None) or next((m for m in team if b["me"] and m["pid"] == b["me"]["pid"]), None)
+
+        def about(n):
+            try:
+                m = json.loads(get("/move?name=" + quote(n)))
+            except Exception:
+                return n
+            return f"{n}: {m['type']} " + (f"{m['kind']} attack, power {m['power']}, accuracy {m.get('accuracy') or 'sure'}" if m.get("power") else "status move, does no damage")
+        if not mon or not name or len(mon["moves"]) < 4:
+            return "no"
+        types = b["me"]["types"] if b["me"] and b["me"]["pid"] == mon["pid"] else "unknown"
+        options = {"no": f"Keep the four moves and do not learn {about(name)}", **{f"forget {i}": f"Forget {about(m['name'])}" for i, m in enumerate(mon["moves"])}}
+        pick, conf = self.choose({"pokemon": mon["species"], "types": types, "level": mon["level"], "new_move": about(name)},
+                                 f"{mon['species']} can learn {name} but only knows four moves at a time. What should it do? Strong attacks, best of its own type or of "
+                                 "types it does not cover yet, win battles. Weak, repeated or status moves matter less.", options, about="new move")
+        self.say(f"  jev: {name}? ({conf:.2f})   {options[pick]}")
+        self.note("new move", f"{mon['species']}: {options[pick]}" if pick == "no" else f"{mon['species']} forgets {mon['moves'][int(pick[7:])]['name']} for {name}")
+        return pick
+
+    def living_first(self, v):
+        """The game sends the first Pokemon out, so a dead one must not be there."""
+        party = v["party"]
+        if not self.nuz or len(party) < 2 or self.able(party[:1]) or party[0]["pid"] in self.stuck_leads:
+            return False
+        best = max(self.able(party), key=lambda m: (m["level"], m["hp"]), default=None)
+        if not best:
+            return False
+        r = self.act({"action": "lead", "pid": best["pid"]})["last_result"] or {}
+        if not r.get("ok"):
+            self.stuck_leads.add(party[0]["pid"])
+        self.note("party", f"{best['species']} goes first now" if r.get("ok") else f"could not change who goes first: {r.get('end')}")
+        return True
+
+    def enough(self):
+        """Why the session must stop now, or None."""
+        if self.nuz and self.nuz.over:
+            return f"NUZLOCKE OVER: {self.nuz.over}"
+        if self.game_minutes and self.played > self.game_minutes * 3600:
+            return f"{self.game_minutes} minutes of game time are up"
+        if self.usd and self.meter.total()["usd"] > self.usd:
+            return f"the budget of ${self.usd} is spent"
 
     @staticmethod
     def sides(b):
@@ -460,6 +687,11 @@ class Agent:
                 hit = {0: "no effect", .25: "very weak", .5: "not very effective", 1: "normal effect", 2: "super effective", 4: "4x effective"}
                 out[f"move {m['slot']}"] = (f"{m['name']}: {m['type']} {m['kind']} attack, power {m['power']}, {hit.get(m['effect'], '')} on this rival" + Agent.takes(m, b["foe"], catch)
                                             if m.get("power") else f"{m['name']}: {m.get('type')} status move, does no damage") + f", {m['pp']} uses left"
+        me = b["me"]
+        for h in sorted(b.get("heals") or [], key=lambda h: h["restores"])[:3]:
+            if me["hp"] and me["max_hp"] - me["hp"] >= min(h["restores"], .4 * me["max_hp"]):
+                out[f"heal {h['id']}"] = (f"Use a {h['name']} ({h['count']} left): {me['species']} goes from {me['hp']}/{me['max_hp']} to "
+                                          f"{min(me['max_hp'], me['hp'] + h['restores'])}/{me['max_hp']} HP. The rival attacks meanwhile")
         if b["can_run"]:
             out["run"] = "Run away from the wild Pokemon"
         return out or {"move 0": "Struggle"}
@@ -467,15 +699,19 @@ class Agent:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mission", default="Become the Pokemon League Champion")
-    ap.add_argument("--until", help="stop when true: party:<n>, map:<name>, seen:<n> or caught:<n>")
+    ap.add_argument("--mission")
+    ap.add_argument("--until", help="stop when true: party:<n>, map:<name>, seen:<n>, caught:<n> or balls:<n>")
     ap.add_argument("--steps", type=int, default=60)
     ap.add_argument("--seconds", type=int, default=600)
     ap.add_argument("--state", default="logs/agent_state.json", help="where the plan and journal are kept")
     ap.add_argument("--resume", action="store_true", help="go on with the saved plan and journal")
     ap.add_argument("--record", metavar="NAME", help="film the game and keep a diary in logs/rec/NAME")
     ap.add_argument("--from", dest="start", default="?", help="name of the saved game, for the benchmark file")
+    ap.add_argument("--nuzlocke", action="store_true", help="fainted is dead, one catch per area, and a battle plan for the hard battles")
+    ap.add_argument("--game-minutes", type=float, help="stop after so much time inside the game, without the time that models think")
+    ap.add_argument("--usd", type=float, help="stop when the calls cost this much at list price")
     a = ap.parse_args()
+    a.mission = a.mission or ("Get as far as possible in the story, towards the Pokemon League, without losing Pokemon" if a.nuzlocke else "Become the Pokemon League Champion")
     os.makedirs("logs", exist_ok=True)
     log = open("logs/agent.log", "a")
 
@@ -485,22 +721,26 @@ def main():
         log.flush()
     try:
         folder = a.record and f"logs/rec/{a.record}"
-        agent = Agent(a.mission, a.until, say=say, diary=Diary(folder))
+        agent = Agent(a.mission, None if a.until == "-" else a.until, say=say, diary=Diary(folder), nuz=Nuzlocke() if a.nuzlocke else None, game_minutes=a.game_minutes, usd=a.usd)
         agent.keep = a.state
         if a.resume and os.path.exists(a.state):
             agent.load(a.state)
         if folder:
             cmd({"action": "film", "folder": folder})
-        agent.diary.add("start", mission=a.mission, until=a.until, big=BIG, light=LIGHT, resumed=bool(agent.big), goal=agent.big, goals=agent.local)
+        agent.diary.add("start", mission=a.mission, until=a.until, big=BIG, light=LIGHT, battle=BATTLE if a.nuzlocke else None, resumed=bool(agent.big), goal=agent.big, goals=agent.local)
         t0, frame0 = time.time(), json.loads(get("/ping"))["frame"]
         try:
             ok = agent.run(a.steps, a.seconds)
-            v, planners = agent.view(), {**agent.big_llm.used, **agent.light_llm.used}
+            v, planners = agent.view(), {**agent.big_llm.used, **agent.light_llm.used, **agent.battle_llm.used}
+            models = {m.split("|")[0] for m in (BIG, LIGHT, BATTLE)}
             with open("logs/benchmark.jsonl", "a") as f:
                 f.write(json.dumps({"name": a.record, "t": round(t0), "from": a.start, "until": a.until, "limit": a.seconds, "reached": ok, "big": BIG.split("|")[0],
-                                    "light": LIGHT.split("|")[0], "mixed": not set(planners) <= {BIG.split("|")[0], LIGHT.split("|")[0]},
+                                    "light": LIGHT.split("|")[0], "mixed": not set(planners) <= models, "ended": agent.ended,
+                                    "nuzlocke": agent.nuz and {**agent.nuz.score(v["party"], v.get("trainer")), "model": BATTLE.split("|")[0], "game_minutes": a.game_minutes, "played_minutes": round(agent.played / 3600, 1)},
                                     "seconds": round(time.time() - t0, 1), "game_frames": v["frame"] - frame0, "stats": agent.stats,
                                     "pokedex": v.get("pokedex"), "party": v["party"], "cost": agent.meter.total(), "models": agent.meter.table()}) + "\n")
+            if agent.nuz:
+                say(f"nuzlocke: {json.dumps(agent.nuz.score(v['party'], v.get('trainer')), ensure_ascii=False)}")
             say(f"cost: {agent.meter.total()}")
             agent.diary.add("end", cost=agent.meter.total(), models=agent.meter.table(), reached=ok, stats=agent.stats, planners={**agent.big_llm.used, **agent.light_llm.used})
         finally:

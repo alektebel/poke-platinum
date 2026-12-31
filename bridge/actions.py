@@ -3,8 +3,10 @@
 Each one ends by itself and leaves `result` = {"ok": bool, "end": why, ...}; the bridge keeps the
 last one for GET /view, so a planner can tell what really happened.
 """
-from bridge.battle import BACK, BAG, BALLS_PAGE, BALLS_POCKET, CLOSE, FIGHT, ITEMS, NEXT_PAGE, NO, PARTY, RUN, SHIFT, SLOTS, USE, YES, Battle
+from bridge.battle import BACK, BAG, BALLS_PAGE, BALLS_POCKET, HP_POCKET, CLOSE, FIGHT, ITEMS, NEXT_PAGE, NO, OLD_MOVES, PARTY, POKEMON, RUN, SHIFT, SLOTS, USE, YES, Battle
 from bridge.controllers import Controller
+from bridge import shop as shop_states
+from bridge.shop import Shop
 from bridge.story import Story
 from bridge.world import DIRS, FACING, GRASS, OPPOSITE, NotInField, World
 
@@ -192,6 +194,10 @@ class Talk(Reported):
         a = s.app()
         if a:
             return self.end(app, True, "app_opened", said=self.lines, overlay=a["overlay"])
+        shop = Shop(s)
+        if shop.at is not None and shop.state == shop_states.CONTEXT:
+            app.release_all()
+            return self.end(app, True, "shop", said=self.lines)
         sc = s.script()
         if sc is None:
             busy = bool(s.fs and s._u32(s.fs + 0x10))
@@ -282,13 +288,14 @@ class ChooseStarter(Reported):
 
 
 class BattleAct(Reported):
-    """One decision in battle: move <slot>, ball <slot>, send <slot>, run, yes, no, or none (just read on). Ends at the next decision."""
+    """One decision in battle: move <slot>, ball <slot>, send <pid> (the next one), switch <pid> (instead of attacking), heal <item> <pid>, forget <slot> (to learn a new move), run, yes, no, or none (just read on). Ends at the next decision."""
     name = "battle"
 
     def __init__(self, body):
         super().__init__(body)
         self.do = body.get("do", "none")
-        self.slot = int(body.get("slot", 0))
+        self.slot, self.pid, self.item = int(body.get("slot", 0)), body.get("pid"), int(body.get("item", 0))
+        self.refused = 0
         self.lines = []
         self.done = self.do == "none"
         self.cool = 0
@@ -350,11 +357,11 @@ class BattleAct(Reported):
             self.cool = 12
             return False
         spot = None
-        if self.do in ("yes", "no"):
+        if self.do in ("yes", "no", "forget"):
             if kind == "yes_no" and self.asked in (None, n):
-                self.asked, spot = n, YES if self.do == "yes" else NO
+                self.asked, spot = n, NO if self.do == "no" else YES
         elif kind == "command":
-            spot = {"run": RUN, "ball": BAG}.get(self.do, FIGHT)
+            spot = {"run": RUN, "ball": BAG, "heal": BAG, "switch": POKEMON}.get(self.do, FIGHT)
             self.asked = "command"
         elif kind == "moves":
             spot = SLOTS[self.slot]
@@ -362,7 +369,7 @@ class BattleAct(Reported):
         if spot:
             app.touch(*spot)
             self.cool = 16
-        elif self.asked in ("moves",) or self.asked and self.do not in ("move", "ball"):
+        elif self.asked in ("moves",) or self.asked and self.do not in ("move", "ball", "heal", "switch", "forget"):
             self.done = True
         elif self.quiet > 600:
             return self.end(app, False, "no_menu", said=self.lines)
@@ -373,11 +380,17 @@ class BattleAct(Reported):
         screen, spot = sub["screen"], None
         if self.quiet > 900:
             return self.end(app, False, "stuck", said=self.lines, screen=screen)
-        if self.done or self.do not in ("ball", "send"):
-            if screen == "party":                     # the game wants the next Pokemon
+        if screen == "busy" and self.quiet > 120:     # a message like "is already in battle!" waits for a key
+            app.hold(["A"])
+            self.cool = 40
+            return False
+        if self.done or self.do not in ("ball", "heal", "send", "switch", "forget"):
+            if screen == "party" and self.do != "no":  # the game wants the next Pokemon
                 self.ready += 1
                 return self.end(app, True, "your_turn", said=self.lines, menu="party") if self.ready > 6 else False
             spot = CLOSE if screen != "busy" else None
+            if self.do == "no" and screen == "party":  # leaving the party is the answer: nothing is asked again
+                self.done = True
         elif self.do == "ball":
             if screen == "bag":
                 spot = BALLS_POCKET
@@ -386,11 +399,170 @@ class BattleAct(Reported):
                 spot = ITEMS[self.slot % 6] if page == self.slot // 6 else NEXT_PAGE
             elif screen == "use":
                 spot, self.asked = USE, "bag"
+        elif self.do == "forget":
+            if screen == "learn":
+                self.refused += 1
+                spot = OLD_MOVES[self.slot] if self.refused < 4 else CLOSE       # a hidden machine's move cannot be forgotten
+                self.done = self.refused >= 4
+            elif screen == "forget":
+                spot, self.asked = USE, "party"
+        elif self.do == "heal" and screen in ("bag", "pocket", "use"):
+            if screen == "pocket":
+                i, page = b.heal_slot(sub, self.item)
+                spot = CLOSE if i is None else ITEMS[i % 6] if page == i // 6 else NEXT_PAGE
+                self.done = i is None
+            else:
+                spot = HP_POCKET if screen == "bag" else USE
         elif screen == "party":
-            spot = PARTY[self.slot]
+            i = next((i for i, m in enumerate(b.buttons(sub)) if m["pid"] == self.pid), None)
+            if i is None or self.refused > 2:         # not there, or the game does not let it change
+                if self.do == "send":
+                    return self.end(app, False, "stuck", said=self.lines, screen=screen)
+                spot, self.done = CLOSE, True
+            else:
+                spot = PARTY[i]
+                if self.do == "heal":
+                    self.asked = "party"
+                    self.refused += 1
         elif screen == "shift":
             spot, self.asked = SHIFT, "party"
+            self.refused += 1
         if spot:
             app.touch(*spot)
             self.cool = 16
         return False
+
+
+class Lead(Reported):
+    """Put a Pokemon first in the party through the field menu: X, POKEMON, SWITCH, and out again."""
+    name = "lead"
+    CHOOSE, MENU, SUBMENU, TARGET = 1, 2, 15, 28       # states of the game's party screen
+
+    def __init__(self, body):
+        super().__init__(body)
+        self.pid = str(body.get("pid"))
+        self.cool = 0
+        self.free = 0
+
+    def step(self, app):
+        self.ticks += 1
+        if self.ticks > 6000:
+            return self.end(app, False, "timeout")
+        if self.cool:
+            self.cool -= 1
+            if self.cool == 14:
+                app.release_all()
+            return False
+        s = Story(app.sensor._read)
+        party = s.party()
+        slot = next((i for i, m in enumerate(party) if m["pid"] == self.pid), None)
+        if slot is None:
+            return self.end(app, False, "not_in_party")
+        key = self.key(s, s.app(), slot)
+        if key == "done":
+            self.free += 1
+            return self.end(app, True, "first", species=party[0]["species"]) if self.free > 30 else False
+        self.free = 0
+        if key:
+            app.hold([key])
+            self.cool = 20
+        return False
+
+    def key(self, s, a, slot):
+        """The next key to press, "done", or None to wait."""
+        if a:
+            state = a["state"]
+            if state in (self.MENU, self.SUBMENU):
+                m = s.menu(s._u32(a["data"] + PARTY_MENU), s._u32(a["data"]))
+                want = next((i for i, o in enumerate(m["options"]) if o.upper() == "SWITCH"), None) if m else None
+                return None if m is None else "B" if want is None or not slot else step_to(m["cursor"], want)
+            at = s.read(a["data"] + PARTY_CURSOR, 1)[0]
+            if state == self.CHOOSE:
+                return "B" if not slot else grid_to(at, slot)
+            return grid_to(at, 0) if state == self.TARGET else None
+        t = s._u32(s.fs + 0x10)
+        if not s._ok(t):
+            return "done" if not slot else "X"
+        env = s._u32(t + 12)
+        m = s.menu(s._u32(env + 0x20)) if s._ok(env) else None
+        if not m:
+            return None
+        want = next((i for i, o in enumerate(m["options"]) if o.upper().endswith("MON")), None)
+        return "B" if want is None or not slot else step_to(m["cursor"], want)
+
+
+PARTY_MENU, PARTY_CURSOR = 0x700, 0xB29            # in the party screen: its open menu, and the slot under the cursor
+
+
+def step_to(cursor, want):
+    return "A" if cursor == want else "DOWN" if cursor < want else "UP"
+
+
+def grid_to(at, want):
+    """The party screen has two columns: 0 1 / 2 3 / 4 5. Above 5 is the button to leave: DOWN goes from it to 0.
+    Changes row in the left column, where every row has a Pokemon."""
+    if at == want:
+        return "A"
+    if at > 5:
+        return "DOWN"
+    if at // 2 != want // 2:
+        return "LEFT" if at % 2 else "UP" if at > want else "DOWN"
+    return "RIGHT" if at < want else "LEFT"
+
+
+class Buy(Reported):
+    """Buy a list of items from the clerk whose menu is open, then leave: {"items": [{"id", "count"}]}."""
+    name = "buy"
+
+    def __init__(self, body):
+        super().__init__(body)
+        self.todo = [(int(x["id"]), int(x["count"])) for x in body.get("items") or [] if int(x["count"]) > 0]
+        self.cool, self.out, self.bought = 0, 0, []
+
+    def step(self, app):
+        self.ticks += 1
+        if self.ticks > 20000:
+            return self.end(app, False, "timeout", bought=self.bought, left=self.todo)
+        if self.cool:
+            self.cool -= 1
+            if self.cool == 7:
+                app.release_all()
+            return False
+        s = Story(app.sensor._read)
+        shop = Shop(s)
+        if shop.at is None:
+            self.out += 1
+            return self.end(app, not self.todo, "left the shop", bought=self.bought, left=self.todo) if self.out > 20 else False
+        self.out = 0
+        key = self.key(s, shop)
+        if key:
+            app.hold([key])
+            self.cool = 13
+        return False
+
+    def key(self, s, shop):
+        state = shop.state
+        if state == shop_states.CONTEXT:
+            m = s.menu(s._u32(shop.at + shop_states.CHOICES))
+            return None if not m else step_to(m["cursor"], 0) if self.todo else "B"        # BUY is the first option
+        if state == shop_states.BUY:
+            if not self.todo:
+                return "B"
+            ids = [i["id"] for i in shop.items()]
+            if self.todo[0][0] not in ids:
+                self.todo.pop(0)
+                return None
+            return step_to(shop.cursor(), ids.index(self.todo[0][0]))
+        if state == shop_states.QUANTITY:
+            d = self.todo[0][1] - shop.amount() if self.todo else 0
+            return "A" if not d else "RIGHT" if d >= 10 else "UP" if d > 0 else "DOWN" if d > -10 else "LEFT"
+        if state == shop_states.CONFIRM:
+            m = s.menu(s._u32(shop.at + shop_states.CHOICES))
+            if not m:
+                return None
+            if m["cursor"] == 0 and self.todo:
+                self.bought.append(self.todo.pop(0))
+            return step_to(m["cursor"], 0)
+        if state == shop_states.BYE:                  # "Please come again!"
+            return "B"
+        return "A" if state in (shop_states.THANKS, shop_states.PAID, shop_states.GIFT) else None

@@ -110,11 +110,11 @@ def execute(app, body):
             from bridge.controllers import DialogController
             return _start_controller(app, DialogController(body))
 
-        if action in ("go_to", "talk", "choose", "choose_starter", "battle", "hunt"):
+        if action in ("go_to", "talk", "choose", "choose_starter", "battle", "hunt", "lead", "buy"):
             from bridge import actions
             cls = {"go_to": actions.GoTo, "talk": actions.Talk, "choose": actions.Choose,
                    "choose_starter": actions.ChooseStarter,
-                   "battle": actions.BattleAct, "hunt": actions.Hunt}[action]
+                   "battle": actions.BattleAct, "hunt": actions.Hunt, "lead": actions.Lead, "buy": actions.Buy}[action]
             app.last_result = None
             return _start_controller(app, cls(body))
 
@@ -152,7 +152,7 @@ def execute(app, body):
             data = bytes.fromhex(body.get("data", ""))
             if not data or len(data) > 256:
                 return {"ok": False, "reason": "bad_data"}
-            app.emu.memory.write(addr, data, len(data))
+            app.emu.memory.write(addr, addr + len(data), 1, data)
             return {"ok": True, "addr": hex(addr), "wrote": len(data)}
 
         if action == "debug_scan":

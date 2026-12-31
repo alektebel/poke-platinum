@@ -4,6 +4,7 @@ import re
 from bridge.world import NAMES
 
 MAPS = {v.lower(): v for v in NAMES["maps"].values()}
+ITEMS = {v.lower().replace("é", "e"): v for v in NAMES["items"].values()}
 OUTSIDE = sorted({m for m in MAPS.values() if re.fullmatch(r"(Route \d+|[A-Z]\w+ (Town|City)|Lake \w+|Verity Lakefront|Eterna Forest|Oreburgh (Gate|Mine)|Mt Coronet|Victory Road|Pokemon League)", m)},
                  key=lambda m: (m.split()[0] == "Route", int(m.split()[1]) if m.startswith("Route ") else 0, m))
 
@@ -21,7 +22,8 @@ CHECKS = """"done" must be exactly one of:
 - {"type": "heard", "text": "<one word or short phrase that the dialog will contain>"}
 - {"type": "healed"}  the whole party has full HP
 - {"type": "caught", "at_least": <n>}  the Pokedex has at least n species caught, over the whole game
-- {"type": "balls", "at_least": <n>}  the bag has at least n balls"""
+- {"type": "balls", "at_least": <n>}  the bag has at least n balls
+- {"type": "item", "item": "<exact item name>", "at_least": <n>}  the bag has at least n of that item"""
 
 
 def clean_check(d):
@@ -41,6 +43,11 @@ def clean_check(d):
         return {"type": t, "text": str(d["text"]).strip()}
     if t == "healed":
         return {"type": t}
+    if t == "item":
+        name = ITEMS.get(str(d.get("item", "")).strip().lower().replace("é", "e"))
+        if not name:
+            raise ValueError(f"unknown item {d.get('item')!r}")
+        return {"type": t, "item": name, "at_least": max(1, min(99, int(d.get("at_least", 1))))}
     raise ValueError(f"unknown check {d!r}")
 
 
@@ -62,6 +69,8 @@ def is_done(check, view, since):
         return bool(view.get("pokedex")) and view["pokedex"]["caught"] >= check["at_least"]
     if t == "balls":
         return sum(((view.get("bag") or {}).get("balls") or {}).values()) >= check["at_least"]
+    if t == "item":
+        return sum((p or {}).get(check["item"], 0) for p in (view.get("bag") or {}).values()) >= check["at_least"]
     if t == "talked":
         return any(check["to"].lower() in x.lower() or x.lower() in check["to"].lower() for x in since["talked"])
     if t == "heard":

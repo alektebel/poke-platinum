@@ -13,6 +13,7 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 CHARS = {int(k): v for k, v in json.load(open(os.path.join(_DIR, "charmap_full.json"), encoding="utf-8")).items()}
 SCRIPT_MAGIC = 0x3643F
 PARTY_ENTRY = 2
+PLAYER_ENTRY = 1
 BAG_ENTRY = 3
 POKEDEX_ENTRY = 7
 LAST_POKEMON = 493
@@ -82,7 +83,7 @@ def pokemon(raw):
     pp = block["B"][8:12]
     status, level = struct.unpack_from("<IB", tail, 0)
     hp, max_hp = struct.unpack_from("<HH", tail, 6)
-    return {"species": species(struct.unpack_from("<H", block["A"], 0)[0]), "level": level, "hp": hp, "max_hp": max_hp,
+    return {"pid": f"{pid:08x}", "species": species(struct.unpack_from("<H", block["A"], 0)[0]), "level": level, "hp": hp, "max_hp": max_hp,
             "status": "ok" if not status else "status condition", "moves": [{"name": move(m), "pp": p} for m, p in zip(moves, pp) if m]}
 
 
@@ -147,13 +148,14 @@ class Story:
             t = prev
         return None
 
-    def menu(self, p):
+    def menu(self, p, bg=None):
+        """An open list of options. bg: whose background it is drawn on, the field's if not given."""
         if not self._ok(p):
             return None
         b = self.read(p, 0x18)
         choices, win = struct.unpack_from("<II", b, 0)
         n = b[0x0A]
-        if not (self._ok(choices) and self._ok(win) and 0 < n <= 28 and self._u32(win) == self._u32(self.fs + 8)):
+        if not (self._ok(choices) and self._ok(win) and 0 < n <= 28 and self._u32(win) == (bg or self._u32(self.fs + 8))):
             return None
         opts = [self.string(self._u32(choices + 8 * i)) for i in range(n)]
         return {"options": opts, "cursor": b[0x15]} if all(o is not None for o in opts) else None
@@ -175,6 +177,14 @@ class Story:
         if cap != 6 or n > 6:
             return []
         return [m for m in (pokemon(self.read(a + 8 + MON_SIZE * i, MON_SIZE)) for i in range(n)) if m]
+
+    def trainer(self):
+        """{"badges", "money"} from the save data."""
+        a, _ = self.entry(PLAYER_ENTRY) if self.fs else (None, 0)
+        if a is None:
+            return None
+        money, _, _, badges = struct.unpack("<IBBB", self.read(a + 4 + 20, 7))
+        return {"badges": badges.bit_count(), "money": money}
 
     def bag(self, at=None):
         """The pockets that matter, from the save data or from a copy at `at` (battles use one)."""

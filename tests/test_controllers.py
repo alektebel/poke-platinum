@@ -1,7 +1,7 @@
 """The battle controller against a scripted game: it must press the right button and stop at the next decision."""
 import bridge.actions as actions
 from bridge.actions import BattleAct
-from bridge.battle import FIGHT, NO, SLOTS
+from bridge.battle import FIGHT, NO, OLD_MOVES, SLOTS, YES
 
 
 class App:
@@ -45,6 +45,12 @@ def play(monkeypatch, body, menu_of, limit=5000):
         def submenu(self):
             return {"screen": self.now[3], "at": 0} if len(self.now) > 3 else None
 
+        def heal_slot(self, sub, item):
+            return 7, 1                              # second place of the second page
+
+        def buttons(self, sub):
+            return [{"pid": "aa"}, {"pid": "bb"}]
+
         def read(self, a, n):
             return bytes(n)                          # first page of the pocket
 
@@ -84,3 +90,25 @@ def test_end_of_battle(monkeypatch):
 def test_unknown_screen_is_reported_instead_of_pressing_for_ever(monkeypatch):
     _, r = play(monkeypatch, {"do": "none"}, lambda a: (None, 0, "Choose a Pokemon."), limit=20000)
     assert not r["ok"] and r["end"] == "stuck"
+
+
+def test_an_old_move_is_forgotten_for_a_new_one(monkeypatch):
+    def game(app):
+        n = len(app.touched)
+        if n == 0:
+            return "yes_no", 2, "Make it forget another move?"
+        if n < 3:
+            return None, 0, "Which move should be forgotten?", ("learn", "forget")[n - 1]
+        return (None, 0, "TURTWIG learned Curse!") if len(app.held) < 3 else None
+    app, r = play(monkeypatch, {"do": "forget", "slot": 1}, game)
+    assert app.touched == [YES, OLD_MOVES[1], actions.USE] and r["end"] == "over"
+    assert "TURTWIG learned Curse!" in r["said"]
+
+
+def test_a_move_that_cannot_be_forgotten_does_not_trap_it(monkeypatch):
+    def game(app):
+        if not app.touched:
+            return "yes_no", 2, "Make it forget another move?"
+        return ("yes_no", 3, "Give up?") if actions.CLOSE in app.touched else (None, 0, "Which move should be forgotten?", "learn")
+    app, r = play(monkeypatch, {"do": "forget", "slot": 0}, game)
+    assert app.touched[-1] == actions.CLOSE and r["end"] == "your_turn" and r["menu"] == "yes_no"

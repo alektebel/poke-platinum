@@ -21,6 +21,7 @@ import httpx
 BASE = os.environ.get("LLM_BASE_URL", "https://api.qdiv0.com/v1")
 BIG = os.environ.get("BIG_MODEL", "claude:opus|unlimited:qwen/qwen4-35b")
 LIGHT = os.environ.get("LIGHT_MODEL", "claude:sonnet|unlimited:qwen/qwen-3.8-27b")
+BATTLE = os.environ.get("BATTLE_MODEL", BIG)          # writes the battle plans of a Nuzlocke
 # an API key in the environment would be billed apart from the plan
 PAID_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "MISTRAL_API_KEY")
 

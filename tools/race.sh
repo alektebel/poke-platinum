@@ -2,6 +2,7 @@
 # Race of planning models over one stretch of the game: same save, same code, Jev makes the choices in all of them.
 # Usage: tools/race.sh <race name> <savestate name> <until> <rounds> <seconds per session> [team ...]
 # No fallback models here, so a result belongs to one team. Sessions that already exist are skipped, so it can be started again.
+# A Nuzlocke race: NUZLOCKE=1 GAME_MINUTES=60 USD=3 tools/race.sh nuz1 nuzstart - 3 7200 claude qwen codex mistral
 # Results: python -m tools.benchmark
 cd "$(dirname "$0")/.." || exit 1
 RACE=$1 FROM=$2 UNTIL=$3 ROUNDS=$4 LIMIT=$5

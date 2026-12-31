@@ -5,7 +5,7 @@ import pytest
 from brain.agent import Agent
 from brain.goals import clean_check, is_done
 from bridge.actions import pacing
-from bridge.battle import BAG, BALLS_POCKET, CLOSE, ITEMS, NO, PARTY, SHIFT, USE, catch_chance, damage
+from bridge.battle import BAG, BALLS_POCKET, CLOSE, HP_POCKET, ITEMS, NO, PARTY, SHIFT, USE, catch_chance, damage
 from bridge.story import POCKETS, pocket
 from bridge.world import DIRS, GRASS
 from tests.test_controllers import play
@@ -35,7 +35,7 @@ def test_after_a_catch_the_page_closes_with_a_and_no_nickname_is_given(monkeypat
 def test_the_next_pokemon_is_asked_for_and_sent(monkeypatch):
     app, r = play(monkeypatch, {"do": "none"}, lambda a: (None, 0, "", "party"))
     assert r["end"] == "your_turn" and r["menu"] == "party" and not app.touched
-    app, r = play(monkeypatch, {"do": "send", "slot": 1}, lambda a: [(None, 0, "", "party"), (None, 0, "", "shift"), ("command", 1, "What?")][len(a.touched)])
+    app, r = play(monkeypatch, {"do": "send", "pid": "bb"}, lambda a: [(None, 0, "", "party"), (None, 0, "", "shift"), ("command", 1, "What?")][len(a.touched)])
     assert app.touched == [PARTY[1], SHIFT] and r["end"] == "your_turn"
 
 
@@ -105,3 +105,21 @@ def test_pacing_prefers_two_tiles_of_grass():
     w = Ground(["g.", ".."])
     assert pacing(w, {(0, 0): (0, None, None), (1, 0): (1, None, None)}) == ((0, 0), "right", (1, 0))
     assert pacing(Ground([".."]), {(0, 0): (0, None, None), (1, 0): (1, None, None)}) is None
+
+
+def test_no_in_the_party_screen_closes_it_and_reads_on(monkeypatch):
+    app, r = play(monkeypatch, {"do": "no"}, lambda a: [(None, 0, "", "party"), ("command", 1, "RIVAL sent out CHIMCHAR!")][min(len(a.touched), 1)])
+    assert app.touched == [CLOSE] and r["ok"] and r["end"] == "your_turn"
+
+
+def test_a_potion_goes_through_the_hp_pocket_to_the_right_pokemon(monkeypatch):
+    steps = [("command", 1, "What?"), (None, 0, "", "bag"), (None, 0, "", "pocket"), (None, 0, "", "use"), (None, 0, "", "party"), ("command", 1, "TURTWIG had its HP restored.")]
+    app, r = play(monkeypatch, {"do": "heal", "item": 17, "pid": "bb"}, lambda a: steps[min(len(a.touched), 5)])
+    assert app.touched == [BAG, HP_POCKET, ITEMS[1], USE, PARTY[1]] and r["ok"] and r["end"] == "your_turn"
+
+
+def test_potions_are_offered_only_when_hp_is_missing():
+    from brain.agent import Agent
+    b = lambda hp: {"balls": [], "heals": [{"id": 17, "name": "Potion", "count": 3, "restores": 20}], "can_run": False, "foe": {"hp": 9, "max_hp": 9},      # noqa: E731
+                    "me": {"species": "Turtwig", "hp": hp, "max_hp": 31, "moves": []}}
+    assert "heal 17" not in Agent.battle_options(b(24)) and "from 9/31 to 29/31" in Agent.battle_options(b(9))["heal 17"]

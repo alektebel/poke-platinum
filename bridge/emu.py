@@ -39,6 +39,8 @@ class EmuApp:
         self.win = None
         self.frame = 0
         self.turbo = False
+        self.pace = float(os.environ.get("PACE_FPS") or 0)      # never faster than this, for viewers (60 is the console's speed)
+        self._due = 0.0
         self.stopped = False
         self.queue = []
         self.queue_lock = threading.Lock()
@@ -104,7 +106,7 @@ class EmuApp:
 
     def _cycle(self, playing=True):
         """One frame. In turbo only one in TURBO_DRAW is rendered: 3D scenes are most of the cost."""
-        shown = not self.turbo or (self.frame + 1) % (STEP if self.film else TURBO_DRAW) == 0
+        shown = not self.turbo or (self.frame + 1) % (2 if self.pace else STEP if self.film else TURBO_DRAW) == 0
         if not shown or self.win is None:
             self.emu.skip_next_frame()
         self.emu.cycle()
@@ -141,6 +143,10 @@ class EmuApp:
 
         self.drain_queue()
         self._cycle(self.controller is not None)
+        if self.pace and self.pending_state is None:
+            now = time.monotonic()
+            self._due = max(self._due + 1 / self.pace, now - .1)
+            time.sleep(max(0.0, self._due - now))
         if self.turbo and self.controller is None and not self.queue and self.pending_state is None:
             time.sleep(0.008)                # nobody is playing: do not burn a core
         if self.frame % 60 == 0:

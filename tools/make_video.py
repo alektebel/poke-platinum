@@ -14,7 +14,7 @@ import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1920, 1080
-HOLD = {"big_goal": 80, "local_goals": 60, "place": 34, "answer": 26, "starter": 50, "move": 20}      # output pictures at 30 per second
+HOLD = {"battle_plan": 90, "send": 40, "big_goal": 80, "local_goals": 60, "place": 34, "answer": 26, "starter": 50, "move": 20}      # output pictures at 30 per second
 BG, PANEL, TXT, DIM, ACC, OK, WARN = "#0b0e14", "#141926", "#e4e8f0", "#8892a6", "#58c4dd", "#3fd08c", "#e6b450"
 FONTS = "/usr/share/fonts/noto/"
 
@@ -43,6 +43,7 @@ class Screen:
     def __init__(self, start):
         self.goal, self.goals = start.get("goal"), start.get("goals") or []
         self.big, self.light, self.jev = short(start["big"].split("|")[0]), short(start["light"].split("|")[0]), "jev"
+        self.plan = None
         self.map, self.choice, self.said, self.dex, self.usd, self.count, self.thinking = [], None, "", None, 0.0, 0, None
 
     def apply(self, e):
@@ -52,6 +53,8 @@ class Screen:
             self.goal, self.big, self.thinking = e["goal"], short(e["model"]), "big_goal"
         elif k == "local_goals":
             self.goals, self.light, self.thinking = e["goals"], short(e["model"]), "local_goals"
+        elif k == "battle_plan":
+            self.plan, self.light, self.thinking = e["plan"], short(e["model"]), "local_goals"
         elif k == "choice":
             self.choice, self.jev, self.thinking, self.count = e, e["model"], e["about"], self.count + 1
             if e["state"].get("map"):
@@ -63,6 +66,8 @@ class Screen:
                 self.dex = e
             elif e["event"] == "local goal done":
                 self.goals = self.goals[1:] if self.goals and self.goals[0]["goal"] == e["text"] else self.goals
+            elif e["event"] == "battle ended":
+                self.plan = None
             elif e["event"].startswith("heard"):
                 self.said = e["text"]
         else:
@@ -82,8 +87,10 @@ class Screen:
         box(28, 142, "BIG GOAL", self.big, self.thinking == "big_goal")
         for i, t in enumerate(wrap(d, self.goal["goal"] if self.goal else "…", F["bold"], w - 36, 3)):
             d.text((x + 18, 60 + 33 * i), t, font=F["bold"], fill=TXT)
-        box(182, 172, "SMALL GOALS", self.light, self.thinking == "local_goals")
-        for i, g in enumerate(self.goals[:4]):
+        box(182, 172, "BATTLE PLAN" if self.plan else "SMALL GOALS", self.light, self.thinking == "local_goals")
+        for i, t in enumerate(wrap(d, self.plan or "", F["text"], w - 36, 4)):
+            d.text((x + 18, 212 + 34 * i), t, font=F["text"], fill=TXT)
+        for i, g in enumerate(self.goals[:4] if not self.plan else []):
             t = wrap(d, g["goal"], F["text"], w - 60, 1)[0]
             y = 230 + 34 * i
             if i == 0:

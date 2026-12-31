@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from bridge.telemetry import Telemetry
@@ -24,15 +25,18 @@ class BridgeState:
 def view(app):
     """The game as text: ASCII map and places, dialog, party, open screen, last action's outcome."""
     from bridge.battle import Battle
+    from bridge.shop import Shop
     from bridge.story import Story
     from bridge.world import NotInField, World
     read = app.sensor._read
     out = {"frame": app.frame, "controller": app.controller.name if app.controller else None,
-           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None, "bag": None}
+           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None, "bag": None, "trainer": None, "shop": None}
     try:
         s = Story(read)
-        out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex())
+        out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex(), trainer=s.trainer())
         out["bag"] = {k: {i["name"]: i["count"] for i in v} for k, v in (s.bag() or {}).items() if v}
+        shop = Shop(s, app.rom)
+        out["shop"] = shop.view() if shop.at is not None else None
         b = Battle(read, app.rom)
         if b.ok:
             out["battle"] = b.view()
@@ -86,6 +90,12 @@ def make_handler(state: BridgeState):
                 self._json(200, app.sensor.snapshot())
             elif self.path == "/view":
                 self._json(200, view(app))
+            elif self.path.startswith("/move?name="):
+                from bridge.battle import Battle
+                from bridge.story import NAMES
+                name = unquote(self.path.split("=", 1)[1]).lower()
+                i = next((int(i) for i, n in NAMES["moves"].items() if n.lower() == name), None)
+                self._json(200 if i else 404, {"id": i, "name": NAMES["moves"][str(i)], **Battle(app.sensor._read, app.rom).move(i)} if i else {"error": "unknown move"})
             elif self.path == "/catalog":
                 self._json(200, state.catalog)
             elif self.path.startswith("/events"):
