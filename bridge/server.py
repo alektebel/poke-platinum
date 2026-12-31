@@ -28,10 +28,11 @@ def view(app):
     from bridge.world import NotInField, World
     read = app.sensor._read
     out = {"frame": app.frame, "controller": app.controller.name if app.controller else None,
-           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None}
+           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None, "bag": None}
     try:
         s = Story(read)
         out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex())
+        out["bag"] = {k: {i["name"]: i["count"] for i in v} for k, v in (s.bag() or {}).items() if v}
         b = Battle(read, app.rom)
         if b.ok:
             out["battle"] = b.view()

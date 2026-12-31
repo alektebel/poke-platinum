@@ -19,7 +19,9 @@ CHECKS = """"done" must be exactly one of:
 - {"type": "party", "at_least": <n>}  the party has at least n Pokemon
 - {"type": "talked", "to": "<words from a person's or object's description on this map>"}
 - {"type": "heard", "text": "<one word or short phrase that the dialog will contain>"}
-- {"type": "healed"}  the whole party has full HP"""
+- {"type": "healed"}  the whole party has full HP
+- {"type": "caught", "at_least": <n>}  the Pokedex has at least n species caught, over the whole game
+- {"type": "balls", "at_least": <n>}  the bag has at least n balls"""
 
 
 def clean_check(d):
@@ -31,6 +33,8 @@ def clean_check(d):
         return {"type": t, "map": name}
     if t == "party":
         return {"type": t, "at_least": max(1, min(6, int(d.get("at_least", 1))))}
+    if t in ("caught", "balls"):
+        return {"type": t, "at_least": max(1, min(493 if t == "caught" else 999, int(d.get("at_least", 1))))}
     if t == "talked" and str(d.get("to", "")).strip():
         return {"type": t, "to": str(d["to"]).strip()}
     if t == "heard" and str(d.get("text", "")).strip():
@@ -54,6 +58,10 @@ def is_done(check, view, since):
         return bool(f) and f["map"]["name"] == check["map"]
     if t == "party":
         return len(party) >= check["at_least"]
+    if t == "caught":
+        return bool(view.get("pokedex")) and view["pokedex"]["caught"] >= check["at_least"]
+    if t == "balls":
+        return sum(((view.get("bag") or {}).get("balls") or {}).values()) >= check["at_least"]
     if t == "talked":
         return any(check["to"].lower() in x.lower() or x.lower() in check["to"].lower() for x in since["talked"])
     if t == "heard":

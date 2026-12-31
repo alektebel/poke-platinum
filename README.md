@@ -82,8 +82,12 @@ tools/session.sh starter "map:Sandgem Town" try2   # all of it unattended: load,
 .venv/bin/python -m pytest -q tests                # no ROM needed
 ```
 
-Not handled yet: choosing the next Pokémon after one faints, replacing a move, the bag (balls, potions), the
-Pokémon Center and shops as goals of their own, evolution, double battles.
+Catching: when a wild Pokémon is not in the Pokédex yet and there are balls, Jev also gets the balls as options, with the
+chance to catch it now (the game's own formula) and the chance after each attack. In the grass the code paces to and fro
+until something appears. When a Pokémon faints, Jev chooses the next one. `MISSION="..." tools/session.sh ...` changes what
+the big goals aim at.
+
+Not handled yet: buying in shops, using potions, replacing a move, changing Pokémon by choice, evolution, double battles.
 
 ## Recording and benchmark
 

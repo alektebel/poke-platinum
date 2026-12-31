@@ -42,6 +42,15 @@ def play(monkeypatch, body, menu_of, limit=5000):
         def text(self):
             return self.now[2]
 
+        def submenu(self):
+            return {"screen": self.now[3], "at": 0} if len(self.now) > 3 else None
+
+        def read(self, a, n):
+            return bytes(n)                          # first page of the pocket
+
+        class story:
+            _u32 = staticmethod(lambda a: 0)
+
     monkeypatch.setattr(actions, "Battle", Fake)
     c = BattleAct(body)
     for app.frame in range(limit):

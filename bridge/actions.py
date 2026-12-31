@@ -3,10 +3,10 @@
 Each one ends by itself and leaves `result` = {"ok": bool, "end": why, ...}; the bridge keeps the
 last one for GET /view, so a planner can tell what really happened.
 """
-from bridge.battle import BACK, FIGHT, NO, RUN, SLOTS, YES, Battle
+from bridge.battle import BACK, BAG, BALLS_PAGE, BALLS_POCKET, CLOSE, FIGHT, ITEMS, NEXT_PAGE, NO, PARTY, RUN, SHIFT, SLOTS, USE, YES, Battle
 from bridge.controllers import Controller
 from bridge.story import Story
-from bridge.world import FACING, NotInField, World
+from bridge.world import DIRS, FACING, GRASS, OPPOSITE, NotInField, World
 
 PRINTING = {0x2040014}      # script waits seen while text is being typed
 
@@ -131,6 +131,46 @@ class GoTo(Reported):
         return False
 
 
+class Hunt(GoTo):
+    """Go to the nearest tall grass and pace there until something happens, usually a wild Pokemon."""
+    name = "hunt"
+
+    def __init__(self, body):
+        super().__init__({**body, "x": 0, "z": 0})
+        self.tiles, self.limit = -1, int(body.get("tiles", 250))
+
+    def _plan(self, app):
+        w = World(app.sensor._read, app.rom)
+        seen = w.reach()
+        pair = pacing(w, seen)
+        if not pair:
+            return None
+        a, d, b = pair
+        self.what, self.stand = "tall grass", None
+        self.start_map = w.map_id if self.start_map is None else self.start_map
+        self.route = {**dict(w.route(seen, a)), a: d, b: OPPOSITE[d]}
+        return pair
+
+    def step(self, app):
+        before = self.at
+        if super().step(app):
+            return True
+        self.tiles += self.at != before
+        return self.end(app, False, "nothing_appeared", what=self.what) if self.tiles > self.limit else False
+
+
+def pacing(w, seen):
+    """(tile, direction, next tile) to walk to and fro in the nearest grass, or None. A single tile of grass will do."""
+    grass = sorted((t for t in seen if (w.attr(*t) & 0xFF) in GRASS and w.header(*t) == w.map_id), key=lambda t: seen[t][0])
+    for both in (True, False):
+        for t in grass:
+            for d, (dx, dz) in DIRS.items():
+                n = (t[0] + dx, t[1] + dz)
+                if n in seen and w.header(*n) == w.map_id and (not both or n in grass) and w.step(*t, d) == n and w.step(*n, OPPOSITE[d]) == t:
+                    return t, d, n
+    return None
+
+
 class Talk(Reported):
     """Advance dialog and scripted scenes with B until control returns or the game asks something."""
     name = "talk"
@@ -242,7 +282,7 @@ class ChooseStarter(Reported):
 
 
 class BattleAct(Reported):
-    """One decision in battle: move <slot>, run, yes, no, or none (just read on). Ends at the next decision."""
+    """One decision in battle: move <slot>, ball <slot>, send <slot>, run, yes, no, or none (just read on). Ends at the next decision."""
     name = "battle"
 
     def __init__(self, body):
@@ -285,7 +325,16 @@ class BattleAct(Reported):
                 app.release_all()
             return False
         kind, n = b.menu()
+        sub = None if kind else b.submenu()
+        if sub:
+            return self.in_submenu(app, b, sub)
+        if self.asked in ("bag", "party"):
+            self.done = True                          # the menu closed: the turn goes on
         if self.done:
+            if kind == "yes_no" and "nickname" in (t or "").lower():
+                app.touch(*NO)
+                self.cool = 16
+                return False
             if kind in ("command", "yes_no"):
                 self.ready += 1
                 if self.ready > 6:
@@ -296,8 +345,8 @@ class BattleAct(Reported):
                 return self.end(app, False, "stuck", said=self.lines, config=n)
             if kind == "moves":
                 app.touch(*BACK)
-            else:
-                app.hold(["B"])
+            else:                                    # the page of a newly caught Pokemon only closes with A
+                app.hold(["A" if any("was caught" in x for x in self.lines) else "B"])
             self.cool = 12
             return False
         spot = None
@@ -305,7 +354,7 @@ class BattleAct(Reported):
             if kind == "yes_no" and self.asked in (None, n):
                 self.asked, spot = n, YES if self.do == "yes" else NO
         elif kind == "command":
-            spot = RUN if self.do == "run" else FIGHT
+            spot = {"run": RUN, "ball": BAG}.get(self.do, FIGHT)
             self.asked = "command"
         elif kind == "moves":
             spot = SLOTS[self.slot]
@@ -313,8 +362,35 @@ class BattleAct(Reported):
         if spot:
             app.touch(*spot)
             self.cool = 16
-        elif self.asked in ("moves",) or self.asked and self.do != "move":
+        elif self.asked in ("moves",) or self.asked and self.do not in ("move", "ball"):
             self.done = True
         elif self.quiet > 600:
             return self.end(app, False, "no_menu", said=self.lines)
+        return False
+
+    def in_submenu(self, app, b, sub):
+        """The bag or the party covers the battle's buttons."""
+        screen, spot = sub["screen"], None
+        if self.quiet > 900:
+            return self.end(app, False, "stuck", said=self.lines, screen=screen)
+        if self.done or self.do not in ("ball", "send"):
+            if screen == "party":                     # the game wants the next Pokemon
+                self.ready += 1
+                return self.end(app, True, "your_turn", said=self.lines, menu="party") if self.ready > 6 else False
+            spot = CLOSE if screen != "busy" else None
+        elif self.do == "ball":
+            if screen == "bag":
+                spot = BALLS_POCKET
+            elif screen == "pocket":
+                page = b.read(b.story._u32(sub["at"]) + BALLS_PAGE, 1)[0]
+                spot = ITEMS[self.slot % 6] if page == self.slot // 6 else NEXT_PAGE
+            elif screen == "use":
+                spot, self.asked = USE, "bag"
+        elif screen == "party":
+            spot = PARTY[self.slot]
+        elif screen == "shift":
+            spot, self.asked = SHIFT, "party"
+        if spot:
+            app.touch(*spot)
+            self.cool = 16
         return False

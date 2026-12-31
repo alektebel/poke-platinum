@@ -74,6 +74,6 @@ def test_pokedex_counts():
     caught[12], seen[12], seen[0] = 1 << 2, 1 << 2 | 1 << 5, 1
     caught[15] = seen[15] = 0xFF000000                   # what the game really keeps there
     s.read = lambda a, n: struct.pack("<33I", 0xBEEFCAFE, *caught, *seen)
-    assert s.pokedex() == {"seen": 3, "caught": 1}
+    assert s.pokedex() == {"seen": 3, "caught": 1, "have": ["Turtwig"]}
     s.read = lambda a, n: bytes(132)
     assert s.pokedex() is None

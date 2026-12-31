@@ -13,6 +13,7 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 CHARS = {int(k): v for k, v in json.load(open(os.path.join(_DIR, "charmap_full.json"), encoding="utf-8")).items()}
 SCRIPT_MAGIC = 0x3643F
 PARTY_ENTRY = 2
+BAG_ENTRY = 3
 POKEDEX_ENTRY = 7
 LAST_POKEMON = 493
 MON_SIZE = 236
@@ -24,6 +25,20 @@ TYPES = ("Normal Fighting Flying Poison Ground Rock Bug Ghost Steel ??? Fire Wat
 
 def species(i):
     return NAMES["species"].get(str(i), f"species {i}")
+
+
+def item(i):
+    return NAMES["items"].get(str(i), f"item {i}")
+
+
+# where each pocket starts in the bag, and its size: (items, 4 bytes each)
+POCKETS = {"items": (0, 165), "key_items": (165, 50), "medicine": (327, 40), "berries": (367, 64), "balls": (431, 15), "battle_items": (446, 30)}
+
+
+def pocket(raw):
+    """[{"slot", "id", "name", "count"}] of one pocket."""
+    pairs = struct.unpack(f"<{len(raw) // 2}H", raw)
+    return [{"slot": i, "id": a, "name": item(a), "count": c} for i, (a, c) in enumerate(zip(pairs[::2], pairs[1::2])) if a and c]
 
 
 def move(i):
@@ -95,6 +110,8 @@ class Story:
         cap, size, magic = struct.unpack("<HHI", self.read(p, 8))
         if magic != 0xB6F8D2EC or size > cap or size > 1024:
             return None
+        if not size:                              # reading 0 bytes would return one
+            return ""
         return text(struct.unpack(f"<{size}H", self.read(p + 8, 2 * size)))
 
     # -- which screen ------------------------------------------------------
@@ -151,15 +168,21 @@ class Story:
         if not self.fs:
             return []
         a, _ = self.entry(PARTY_ENTRY)
-        if a is None:
-            return []
+        return self.mons(a) if a else []
+
+    def mons(self, a):
         cap, n = struct.unpack("<II", self.read(a, 8))
         if cap != 6 or n > 6:
             return []
         return [m for m in (pokemon(self.read(a + 8 + MON_SIZE * i, MON_SIZE)) for i in range(n)) if m]
 
+    def bag(self, at=None):
+        """The pockets that matter, from the save data or from a copy at `at` (battles use one)."""
+        a = at or (self.entry(BAG_ENTRY)[0] if self.fs else None)
+        return {k: pocket(self.read(a + 4 * o, 4 * n)) for k, (o, n) in POCKETS.items()} if a and self._ok(a) else None
+
     def pokedex(self):
-        """How many species were seen and caught, or None before the save data is ready."""
+        """How many species were seen and caught and which are caught, or None before the save data is ready."""
         if not self.fs:
             return None
         a, _ = self.entry(POKEDEX_ENTRY)
@@ -168,6 +191,9 @@ class Story:
         d = struct.unpack("<33I", self.read(a, 132))
         if d[0] != 0xBEEFCAFE:
             return None
-        def count(words):                    # bit n is Pokemon n + 1; the bits after the last one are filler
-            return (sum(x << 32 * i for i, x in enumerate(words)) & (1 << LAST_POKEMON) - 1).bit_count()
-        return {"seen": count(d[17:33]), "caught": count(d[1:17])}
+
+        def those(words):                    # bit n is Pokemon n + 1; the bits after the last one are filler
+            bits = sum(x << 32 * i for i, x in enumerate(words))
+            return [i + 1 for i in range(LAST_POKEMON) if bits >> i & 1]
+        caught = those(d[1:17])
+        return {"seen": len(those(d[17:33])), "caught": len(caught), "have": [species(i) for i in caught]}
