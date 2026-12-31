@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pokémon Platinum, played from text</title>
+<style>
+@font-face { font-family: Departure; src: url(fonts/departure-mono.woff2) format("woff2"); }
+@font-face { font-family: Schibsted; font-weight: 400; src: url(fonts/schibsted-400.woff2) format("woff2"); }
+@font-face { font-family: Schibsted; font-weight: 700; src: url(fonts/schibsted-700.woff2) format("woff2"); }
+:root {
+  --platinum: #d5dae0; --shell: #aab3bd; --ink: #17202b; --soft: #4a5665;
+  --big: #735300; --small: #1b5796; --jev: #ad1f17;             /* one colour for each one who decides */
+  --jev-lit: #ff5a4d; --w: 384px; --gap: 24px;
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--platinum); color: var(--ink); font: 16px/1.45 Schibsted, "Noto Sans", sans-serif; padding: 20px var(--gap); min-height: 100vh; }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap); margin-bottom: 16px; }
+h1 { font-size: 24px; line-height: 1.2; letter-spacing: -.01em; }
+.where { font-size: 18px; color: var(--soft); text-align: right; }
+.page { display: grid; grid-template-columns: var(--w) minmax(420px, 1fr) minmax(320px, 420px); column-gap: var(--gap); row-gap: 16px; align-items: start; }
+
+/* the two consoles: the real one, and the one made of text */
+.console { background: #000; border: 6px solid var(--shell); border-radius: 10px; overflow: hidden; height: calc(var(--w) * 1.5); }
+.real img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.text { display: grid; grid-template-rows: 1.36fr 1fr; color: #c9ced4; font-family: Departure, "Noto Sans Mono", monospace; }
+.text > * { min-height: 0; overflow: hidden; position: relative; }
+.upper { display: grid; place-items: center; }
+.map { white-space: pre; position: relative; }
+.map .wall { color: #6d7680; } .map .ground { color: #3f474f; } .map .grass { color: #57b847; } .map .water { color: #3f8fe0; } .map .ledge { color: #b98b4e; }
+.map .me { color: #000; background: #fff; }
+.map .door { color: #55d6e8; } .map .person { color: #ffcf4a; } .map .thing { color: #d7a8ff; }
+.aim { position: absolute; left: 0; top: 0; outline: 2px solid var(--jev-lit); outline-offset: 1px; background: rgb(255 90 77 / .28); pointer-events: none; }
+.aim.far { outline-style: dashed; background: none; }
+.aim.new { animation: land .5s ease-out 1; }
+@keyframes land { from { outline-offset: 26px; opacity: .2; } }
+.said { position: absolute; inset: auto 0 0 0; background: #f7f8f5; color: #20262d; border: 3px solid #6d8794; padding: 8px 12px; font-size: 16px; line-height: 1.35; white-space: pre-line; }
+.fight { align-self: stretch; justify-self: stretch; padding: 18px 20px; display: grid; align-content: space-between; font-size: 17px; }
+.mon { white-space: pre; } .mon.mine { justify-self: end; }
+.good { color: #5fd04a; } .low { color: #ffcf4a; } .bad { color: #ff5a4d; } .off { color: #3f474f; }
+.lower { border-top: 6px solid var(--shell); padding: 12px 18px; }
+.ask { display: flex; justify-content: space-between; gap: 16px; color: #fff; font-size: 18px; margin-bottom: 10px; }
+.ask span + span { color: var(--jev-lit); }
+.opt { display: grid; grid-template-columns: 22px 1fr 44px; gap: 8px; align-items: center; position: relative; padding: 2px 6px; font-size: 15px; line-height: 1.35; color: #8d969f; }
+.opt.plain { grid-template-columns: 1fr 44px; }
+.opt i { position: absolute; inset: 1px auto 1px 0; background: #23292f; z-index: 0; transition: width .25s; }
+.opt > span { position: relative; z-index: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opt > span:last-child { text-align: right; }
+.opt em { display: block; font-style: normal; font-size: 13px; line-height: 1.4; white-space: normal; color: #7d868f; }
+.opt.pick em { color: #ffd9d5; }
+.opt.pick { color: #fff; } .opt.pick i { background: var(--jev); }
+
+/* who wants what */
+.goals { grid-row: span 2; display: grid; gap: 26px; align-content: start; }
+h2 { font-size: 16px; display: flex; justify-content: space-between; gap: 12px; padding-bottom: 6px; border-bottom: 3px solid; margin-bottom: 10px; }
+h2 span { font-weight: 400; }
+h2 .busy { font-weight: 700; }
+.is-big h2 { color: var(--big); } .is-small h2 { color: var(--small); } .is-plan h2 { color: var(--big); }
+.is-big p { font-size: 21px; line-height: 1.32; font-weight: 700; letter-spacing: -.005em; }
+ol { list-style: none; padding: 0; display: grid; gap: 9px; }
+li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; color: var(--soft); }
+li::before { content: ""; width: 13px; height: 13px; margin-top: 5px; border: 2px solid var(--shell); border-radius: 50%; }
+li.done::before { background: var(--small); border-color: var(--small); clip-path: polygon(12% 48%, 0 62%, 40% 100%, 100% 18%, 86% 6%, 38% 72%); border-radius: 0; }
+li.now { color: var(--ink); font-weight: 700; } li.now::before { border: 4px solid var(--small); }
+.numbers { color: var(--soft); font-size: 15px; }
+
+.party { display: grid; gap: 10px; }
+.party div { display: grid; grid-template-columns: 1fr auto; row-gap: 3px; }
+.party b { font-weight: 700; } .party .bar { grid-column: 1 / -1; height: 8px; background: var(--shell); }
+.party .bar u { display: block; height: 100%; background: #2f8f3a; transition: width .3s; } .party .bar.low u { background: #b07a00; } .party .bar.bad u { background: var(--jev); }
+.log { display: flex; flex-direction: column-reverse; gap: 5px; max-height: calc(100vh - var(--w) * 1.5 - 110px); min-height: 150px; overflow: hidden; mask-image: linear-gradient(transparent, #000 48px); font-size: 15px; line-height: 1.4; color: var(--soft); }
+.log p:first-child { color: var(--ink); } .log b { color: var(--ink); }
+body.stream { --w: 456px; height: 100vh; overflow: hidden; } .stream .off-air { position: fixed; inset: auto 0 0 0; z-index: 5; margin: 0; padding: 22px; font-size: 30px; font-weight: 700; text-align: center; }
+.off-air { background: var(--ink); color: #fff; padding: 12px 16px; margin-bottom: 16px; } .off-air code { font-family: Departure, monospace; }
+[hidden] { display: none !important; }
+@media (min-width: 1760px) and (min-height: 980px) { :root { --w: 512px; } body { font-size: 17px; } .page { grid-template-columns: var(--w) minmax(520px, 1fr) minmax(360px, 480px); } }
+@media (max-width: 1240px) { .page { grid-template-columns: var(--w) minmax(0, 1fr); } .goals { grid-row: auto; grid-column: 1 / -1; order: 9; } .log { max-height: 240px; } }
+@media (max-width: 860px) { .page { grid-template-columns: minmax(0, 1fr); } .console { width: 100%; height: auto; } .real { aspect-ratio: 2 / 3; max-width: 384px; margin: auto; } .text { grid-template-rows: 300px auto; } .goals { order: 0; } .top { flex-wrap: wrap; } .where { text-align: left; } }
+@media (prefers-reduced-motion: reduce) { .aim.new { animation: none; } .opt i, .party u { transition: none; } }
+</style>
+
+<div class="top"><h1>Pokémon Platinum, played from text</h1><p class="where" id="where"></p></div>
+<p class="off-air" id="off" hidden></p>
+<main class="page">
+  <div class="console real"><img id="screen" alt="The game's two screens"></div>
+  <div class="console text">
+    <div class="upper" id="upper"><div class="map" id="map"></div><div class="fight" id="fight" hidden></div><div class="said" id="said" hidden></div></div>
+    <div class="lower" id="choice"></div>
+  </div>
+  <section class="goals">
+    <div class="is-big"><h2>Big goal <span id="big-by"></span></h2><p id="big"></p></div>
+    <div class="is-small"><h2>Small goals <span id="small-by"></span></h2><ol id="small"></ol></div>
+    <div class="is-plan" id="plan-box" hidden><h2>Battle plan <span id="plan-by"></span></h2><p id="plan"></p></div>
+    <p class="numbers" id="numbers"></p>
+  </section>
+  <div class="party" id="party"></div>
+  <div class="log" id="log" aria-live="off"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const put = (id, html) => { const e = $(id); if (e.last !== html) { e.innerHTML = html; e.last = html; } };
+const level = p => p > .5 ? "good" : p > .2 ? "low" : "bad";
+const KIND = { "#": "wall", ".": "ground", '"': "grass", "~": "water", "@": "me", "v": "ledge", "<": "ledge", ">": "ledge", "^": "ledge" };
+const ASK = { place: "Where to go?", move: "What to do this turn?", answer: "What to answer?", send: "Who goes next?", "new move": "Which move to forget?" };
+let aimed = null, target = null;
+
+/* The places behind Jev's last choice, found by name and distance when it arrives. The map gives out its letters again
+   as the player moves, so the list takes each letter from the map. */
+function heading(f, c) {
+  if (!c || c.about !== "place") return target = null;
+  if (!target || target.n !== c.n) {
+    const spots = {}, used = new Set();
+    for (const o of c.options) {
+      const steps = +(o.text.match(/, (\d+) steps/) || [0, 0])[1];
+      const p = f.places.filter(p => o.text.startsWith(p.what) && !used.has(p)).sort((a, b) => Math.abs(a.steps - steps) - Math.abs(b.steps - steps))[0];
+      if (p) { used.add(p); spots[o.key] = { x: p.x, z: p.z }; }
+    }
+    target = { n: c.n, map: f.map.id, spots, letters: {}, ...spots[c.pick] };
+  }
+  if (target.map !== f.map.id) return null;
+  for (const k in target.spots) target.letters[k] = (f.places.find(p => p.x === target.spots[k].x && p.z === target.spots[k].z) || {}).label;
+  return target.x != null ? target : null;
+}
+
+function drawMap(f, target) {
+  const kinds = {};
+  for (const p of f.places) kinds[p.label] = p.kind === "person" ? "person" : p.kind === "grass" ? "grass" : /door|exit|stairs|warp/.test(p.kind + " " + p.what) ? "door" : "thing";
+  const box = $("upper"), rows = f.rows, cols = Math.max(...rows.map(r => r.length));
+  const c = Math.max(8, Math.floor(Math.min((box.clientWidth - 16) / cols, (box.clientHeight - 8) / rows.length))), size = c * 1.08;
+  const map = $("map");
+  map.style.cssText = `font-size:${size}px;line-height:${c}px;letter-spacing:${c - size * 7 / 11}px;width:${c * cols}px`;
+  let me = null;
+  const html = rows.map((row, z) => {
+    let out = "", run = "", kind = null;
+    const flush = () => { if (run) out += kind ? `<span class="${kind}">${esc(run)}</span>` : esc(run); run = ""; };
+    [...row].forEach((ch, x) => {
+      if (ch === "@") me = [x, z];
+      const k = KIND[ch] || kinds[ch] || (ch === " " ? null : "thing");
+      if (k !== kind) { flush(); kind = k; }
+      run += ch;
+    });
+    flush();
+    return out;
+  }).join("\n");
+  put("map", html + '<div class="aim" hidden></div>');
+  const aim = map.querySelector(".aim");
+  if (target && me) {
+    const tx = target.x - f.player[0] + me[0], tz = target.z - f.player[1] + me[1], id = target.n;
+    const x = Math.min(Math.max(tx, 0), cols - 1), z = Math.min(Math.max(tz, 0), rows.length - 1);
+    aim.hidden = false; aim.classList.toggle("far", x !== tx || z !== tz);          // off the map: the edge it is heading to
+    aim.style.cssText = `width:${c}px;height:${c}px;transform:translate(${x * c}px,${z * c}px)`;
+    if (id !== aimed) { aimed = id; aim.classList.add("new"); }
+  } else aimed = null;
+}
+
+function drawFight(b) {
+  const bar = (m, side) => {
+    const p = m.hp / m.max_hp, n = Math.max(m.hp > 0 ? 1 : 0, Math.round(p * 20));
+    return `<div class="mon ${side}">${esc(m.species.toUpperCase())}  level ${m.level}${m.status !== "ok" ? "  " + esc(m.status) : ""}\n[<span class="${level(p)}">${"#".repeat(n)}</span><span class="off">${".".repeat(20 - n)}</span>] ${side ? m.hp + "/" + m.max_hp : Math.round(100 * p) + "%"}</div>`;
+  };
+  put("fight", (b.foe ? bar(b.foe, "") : "<div></div>") + `<div>${esc(b.text || "").replace(/\s*\n\s*/g, "<br>")}</div>` + (b.me ? bar(b.me, "mine") : "<div></div>"));
+}
+
+function drawChoice(c) {
+  if (!c) return put("choice", '<p class="ask"><span>Waiting for the first decision</span></p>');
+  const short = t => t.replace(/^Run away.*/, "Run away").split(/[,:[]/)[0].trim(), letters = c.about === "place";
+  const more = t => letters || c.options.length > 4 ? "" : t.replace(/^[^,:]*[,:]\s*/, "");
+  const steps = t => (letters && t.match(/, (\d+) steps/) || [])[1];
+  const rows = c.options.map(o => `<div class="opt${letters ? "" : " plain"}${o.key === c.pick ? " pick" : ""}"><i style="width:${100 * (o.p ?? (o.key === c.pick))}%"></i>`
+    + (letters ? `<span>${esc(target && target.n === c.n ? target.letters[o.key] : o.key)}</span>` : "") + `<span>${esc(short(o.text))}${steps(o.text) > 0 ? ", " + steps(o.text) + " steps" : ""}${more(o.text) && more(o.text) !== o.text ? `<em>${esc(more(o.text))}</em>` : ""}</span><span>${o.p == null ? "" : Math.round(100 * o.p) + "%"}</span></div>`);
+  put("choice", `<p class="ask"><span>${ASK[c.about] || "What to answer?"}</span><span>Jev, ${c.seconds.toFixed(2)} s</span></p>` + rows.join(""));
+}
+
+const STREAM = new URLSearchParams(location.search).has("stream");        // for viewers: smoother, and no commands on screen
+document.body.classList.toggle("stream", STREAM);
+
+function draw({ view: v, session: s }) {
+  const off = $("off");
+  off.hidden = !!v;
+  if (!v) off.innerHTML = STREAM ? "Back in a moment" : "The game is not running. Start one with <code>tools/session.sh plat1 - plat2 1800</code> and this page picks it up.";
+  if (v) {
+    const talk = v.script && v.script.box && v.script.text;
+    $("map").hidden = !v.field; $("fight").hidden = !v.battle;
+    if (v.field) drawMap(v.field, s && !talk ? heading(v.field, s.choice) : null);
+    if (v.battle) drawFight(v.battle);
+    $("said").hidden = !talk;
+    if (talk) put("said", esc(talk.trim().split("\n").slice(0, 6).join("\n")));
+    $("where").textContent = v.field ? v.field.map.name : (s && s.place) || $("where").textContent;
+    if (v.party.length) put("party", v.party.map(m => { const p = m.hp / m.max_hp; return `<div><b>${esc(m.species)}</b><span>level ${m.level}, ${m.hp}/${m.max_hp} HP</span><span class="bar ${level(p)}"><u style="width:${100 * p}%"></u></span></div>`; }).join(""));
+  }
+  if (!s) return;
+  put("big", esc(s.big || "Thinking about where to go first")); const by = (role, name) => s.asking === role ? `<span class="busy">${esc(name)} is thinking</span>` : esc(name);
+  put("big-by", by("big", s.models.big)); put("small-by", by("light", s.models.light)); put("plan-by", by("battle", s.models.battle));
+  const now = s.goals.findIndex(g => !g.done);
+  put("small", s.goals.map((g, i) => `<li class="${g.done ? "done" : i === now ? "now" : ""}"><span>${esc(g.text)}</span></li>`).join(""));
+  $("plan-box").hidden = !s.plan && s.asking !== "battle"; put("plan", esc(s.plan));
+  drawChoice(s.choice);
+  const label = { moved: "Moved", caught: "Caught", answered: "Answered", failed: "Did not work", battle: "", said: "", chose: "Chose", party: "Party", DEAD: "Dead" };
+  put("log", s.log.slice(-14).reverse().map(l => { const k = l.kind in label ? label[l.kind] : l.kind[0].toUpperCase() + l.kind.slice(1); return `<p>${k ? `<b>${esc(k)}</b> ` : ""}${esc(l.text.replace(" -> ", " to ").replace(/^trainer: /, "Trainer battle: ").replace(/^wild Pokemon: /, "Wild Pokémon: "))}</p>`; }).join(""));
+  const dex = v && v.pokedex, t = v && v.trainer;
+  put("numbers", `Jev has made ${s.choices} choices and the planners ${s.plans} plans, for $${s.usd.toFixed(2)} at list price.` + (dex ? ` ${dex.caught} species caught, ${dex.seen} seen, ${t ? t.badges : 0} of 8 badges.` : ""));
+}
+
+async function loop(work, ms) {
+  for (;;) {
+    const t = performance.now();
+    try { await work(); } catch { await new Promise(r => setTimeout(r, 800)); }
+    await new Promise(r => setTimeout(r, Math.max(20, ms - performance.now() + t)));
+    if (document.hidden) await new Promise(r => document.addEventListener("visibilitychange", r, { once: true }));
+  }
+}
+loop(async () => draw(await (await fetch("/data")).json()), 200);
+loop(async () => {
+  const r = await fetch("/screen");
+  if (!r.ok) throw 0;
+  const url = URL.createObjectURL(await r.blob()), img = $("screen"), old = img.src;
+  img.src = url; await img.decode(); URL.revokeObjectURL(old);
+}, STREAM ? 50 : 140);
+</script>
+</html>

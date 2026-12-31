@@ -87,7 +87,42 @@ chance to catch it now (the game's own formula) and the chance after each attack
 until something appears. When a Pokémon faints, Jev chooses the next one. `MISSION="..." tools/session.sh ...` changes what
 the big goals aim at.
 
-Not handled yet: buying in shops, using potions, replacing a move, changing Pokémon by choice, evolution, double battles.
+Shops: the light model writes the shopping list, code checks it against the stock and the money. Written but not yet seen in the real game: potions in battle, replacing a move. Not handled yet: evolution, potions outside battle, double battles, PC boxes.
+
+## Watch it live
+
+    python -m tools.live          # then open http://127.0.0.1:7795
+
+The page shows the real screen beside the text that is read, the big goal, the small goals, every choice of Jev with its
+probabilities, and what happens. It follows the newest session and only reads, so open or close it at any time.
+
+## Stream it
+
+    python -m tools.obs_setup               once: adds a profile and a scene called Platinum to OBS (1080p, 30 fps, 6000 kbps, NVENC, no sound)
+    python -m tools.stream plat6            keeps the game going from that save, session after session, at the console's speed; Ctrl+C saves
+    obs --profile Platinum --collection Platinum
+
+Put the address and the key of the stream in OBS (Settings, Stream), never in this repository. The scene shows http://127.0.0.1:7795/?stream, which says
+"Back in a moment" between two sessions. If the picture is black, turn off the browser hardware acceleration in OBS (Settings, Advanced).
+
+`python -m tools.make_clip logs/clips/NAME.json` cuts a short tall clip for a phone out of recorded sessions; the format of the cut is in the file's help.
+
+## Nuzlocke
+
+`NUZLOCKE=1` makes a session a Nuzlocke. `brain/nuzlocke.py` keeps the rules, so no model can bend them:
+
+- A Pokémon that faints is dead, also after the Pokémon Center: it is never offered again, and it is moved out of the first place.
+- Only the first wild Pokémon of each area can be caught, once there are balls. A species already caught does not count as the first one.
+- The run ends when nobody is left alive or a battle is lost.
+
+The tested model sets the goals and writes a short battle plan when a hard battle starts, when another Pokémon comes in and when
+HP gets low (at most 6 per battle). Jev plays the turns from that plan and may change Pokémon. Runs are ranked by how far they got
+in the story, then badges, then fewer dead, then cost.
+
+    NUZLOCKE=1 GAME_MINUTES=60 USD=3 tools/race.sh nuz1 nuzstart - 3 7200 claude qwen codex mistral
+
+`GAME_MINUTES` counts only the time that actions take in the game, so a slow model is not punished. `nuzstart` is a save on
+Route 202 with Turtwig and the first five Poké Balls. `BATTLE_MODEL` writes the battle plans with another model than `BIG_MODEL`.
 
 ## Recording and benchmark
 
