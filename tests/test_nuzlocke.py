@@ -62,6 +62,7 @@ def test_lead_goes_through_the_menus_and_out(monkeypatch):
         fs = 0x1000
 
     class Fake:
+        torn = False
         fs = Game.fs
 
         def __init__(self, read): pass

@@ -2,6 +2,7 @@
  "note": "US dollars per million tokens, list prices for pay-as-you-go use, read on 2026-12-31. On a subscription or flat-rate plan this is not what is paid: it is there to compare models. Claude is not here because claude -p reports its own list cost.",
  "jev": {"in": 0.042, "cached": 0.042, "out": 0, "source": "https://typesafe.ai/pricing"},
  "juan-mini-4b": {"in": 0, "cached": 0, "out": 0, "source": "runs on this computer; the electricity is not counted"},
+ "juan-14b": {"in": 0, "cached": 0, "out": 0, "source": "runs on this computer; the electricity is not counted"},
  "random": {"in": 0, "cached": 0, "out": 0, "source": "no model"},
  "codex:gpt-6.1-sol": {"in": 2.0, "cached": 0.10, "out": 10.0, "source": "https://developers.openai.com/api/docs/pricing"},
  "codex:gpt-6.1-terra": {"in": 1.0, "cached": 0.05, "out": 5.0, "source": "https://developers.openai.com/api/docs/pricing"},

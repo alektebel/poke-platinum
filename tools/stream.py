@@ -5,7 +5,8 @@
 
 Show http://127.0.0.1:7795/?stream in OBS. Between two sessions that page says "Back in a moment". A session that ends early
 is started again from its save; after two in a row without progress it goes back one save and lets the planner think again.
-Env: PACE_FPS (60), SESSION_SECONDS (1800), and those of tools/session.sh.
+It ends when the game is completed. The timesteps of every session add up, also of those that were thrown away.
+Env: PACE_FPS (60), SESSION_SECONDS (1800), UNTIL (champion), and those of tools/session.sh. FAST_MODEL=juan-14b starts Juan too.
 """
 import json
 import os
@@ -71,6 +72,33 @@ def forget_goals(name):
         os.replace(path + ".new", path)
 
 
+def used_so_far(name):
+    """Timesteps, choices and cost of the whole game up to the end of this session, or None."""
+    try:
+        return json.load(open(f"logs/{name}.json")).get("run")
+    except (OSError, ValueError):
+        return None
+
+
+def juan_ready(env, say=print):
+    """With FAST_MODEL=juan or juan-14b: his server is on, and has answered once, because the first answer takes a minute."""
+    from brain.juan import JeVError, JuanClient
+    name = env.get("FAST_MODEL") or "jev"
+    if not name.startswith("juan"):
+        return True
+    model = "juan-14b" if "14b" in name else "juan-mini-4b"
+    for again in (True, False):
+        try:
+            JuanClient(model=model).ask("ready?", {"q": {"type": "choice", "instructions": "Are you ready?", "criteria": {"yes": "Yes", "no": "No"}}})
+            return True
+        except JeVError as e:
+            if not again:
+                say(f"no Juan: {e}", flush=True)
+                return False
+            say("starting Juan (two or three minutes the first time)", flush=True)
+            subprocess.run(["tools/juan.sh", *(["14b"] if "14b" in name else [])], env={"LAYERS": "24", **env}, stdout=subprocess.DEVNULL)        # OBS needs a part of the card
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -88,15 +116,24 @@ def main():
         if shutil.disk_usage(".").free < ROOM:
             print("less than 5 GB of disk left: stopped", flush=True)
             break
-        name, t = next_name(chain.last, lambda n: os.path.exists(f"rom/states/{n}.ds0") or os.path.exists(f"logs/rec/{n}")), time.time()
+        if not juan_ready(env):
+            break
+        name, t =next_name(chain.last, lambda n: os.path.exists(f"rom/states/{n}.ds0") or os.path.exists(f"logs/rec/{n}")), time.time()
         print(f"{time.strftime('%H:%M')} {chain.last} -> {name}", flush=True)
-        p = subprocess.Popen(["tools/session.sh", chain.last, "-", name, seconds], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
+        p = subprocess.Popen(["tools/session.sh", chain.last, env.get("UNTIL", "champion"), name, seconds], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
         while p.poll() is None:
             if stop == [1]:                        # let it save
                 subprocess.run(["pkill", "-INT", "-f", f"brain.agent --resume --state logs/{name}.json"])
                 stop.append(2)
             time.sleep(.5)
         saved = os.path.exists(f"rom/states/{name}.ds0") and os.path.exists(f"logs/{name}.json")
+        total = used_so_far(name)
+        if total:                                  # also when it goes back to an older save: what was lost counts in the benchmark
+            env["RUN_TOTAL"] = json.dumps(total)
+            print(f"  {total['timesteps']:,} timesteps so far, {total['choices']:,} choices", flush=True)
+        if p.returncode == 0 and not stop:
+            print(f"REACHED {env.get('UNTIL', 'champion')}: saved as {name}", flush=True)
+            break
         if not stop and chain.ended(name, time.time() - t, saved and not stuck(name)):
             forget_goals(chain.last)
             print(f"  it ended after {time.time() - t:.0f} s: see logs/{name}.log", flush=True)

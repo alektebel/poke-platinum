@@ -42,3 +42,11 @@ def test_timesteps_count_only_actions_and_choices():
     ev = [{"kind": "choice"}, {"kind": "action", "result": {"frames": 600}}, {"kind": "event", "event": "moved", "text": "A -> B"}, {"kind": "call"},
           {"kind": "choice"}, {"kind": "action", "result": {"frames": 60}}, {"kind": "event", "event": "moved", "text": "A -> B"}, {"kind": "event", "event": "caught", "text": "Shinx"}]
     assert walk(ev) == ([("in B", 1, 600), ("caught Shinx", 2, 660)], 2, 660)
+
+
+def test_the_wrong_juan_is_not_benchmarked_under_the_other_name(monkeypatch):
+    c = JuanClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[{"path": "juan-mini-4b-lora-f16.gguf"}])), model="juan-14b")
+    with pytest.raises(JeVError, match="14b"):
+        c.check()
+    c.model = "juan-mini-4b"
+    c.check()

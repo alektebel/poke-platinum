@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
@@ -18,7 +19,7 @@ from tools.play import get
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bridge", "web")
 MIME = {".html": "text/html; charset=utf-8", ".woff2": "font/woff2"}
 NAMES = {"opus": "Claude Opus", "sonnet": "Claude Sonnet", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6-luna": "GPT-6 Luna", "mistral-large-4-0": "Mistral Large",
-         "qwen4-35b": "Qwen 4 35B", "qwen-3.8-27b": "Qwen 3.8 27B"}
+         "juan-14b": "Juan 14B", "juan-mini-4b": "Juan 4B", "random": "Chance", "qwen4-35b": "Qwen 4 35B", "qwen-3.8-27b": "Qwen 3.8 27B"}
 STATS = ("Max. HP", "Attack", "Defense", "Speed", "Sp. Atk", "Sp. Def")
 QUIET = ("pokedex", "local goal done", "big goal done")          # shown elsewhere on the page
 
@@ -33,7 +34,7 @@ def whole(text):
 def model_name(m):
     """claude:opus|unlimited:qwen/x -> Claude Opus"""
     m = re.split(r"[:/]", (m or "?").split("|")[0])[-1]
-    return NAMES.get(m, m)
+    return "Jev" if m.startswith("jev") else NAMES.get(m, m)
 
 
 class Session:
@@ -42,7 +43,7 @@ class Session:
     def __init__(self, folder):
         self.folder, self.pos, self.rest = folder, 0, ""
         self.s = {"name": os.path.basename(folder), "mission": None, "big": None, "goals": [], "why": None, "plan": None, "place": None, "choice": None,
-                  "log": [], "usd": 0.0, "choices": 0, "plans": 0, "started": None, "asking": None, "ended": False, "models": {}}
+                  "log": [], "usd": 0.0, "choices": 0, "plans": 0, "started": None, "asking": None, "ended": False, "models": {}, "timesteps": 0}
 
     def read(self):
         with open(os.path.join(self.folder, "events.jsonl")) as f:
@@ -66,8 +67,10 @@ class Session:
         if k in ("big_goal", "local_goals", "battle_plan", "shopping", "choice", "end"):
             s["asking"] = None
         if k == "start":
-            s.update(mission=e["mission"], started=e["t"], models={"big": model_name(e["big"]), "light": model_name(e["light"]), "battle": model_name(e.get("battle"))},
+            s.update(mission=e["mission"], started=e["t"], models={"big": model_name(e["big"]), "light": model_name(e["light"]), "battle": model_name(e.get("battle")), "fast": model_name(e.get("fast") or "jev")},
                      goals=[{"text": g["goal"], "done": False} for g in e.get("goals") or []])
+            run = e.get("run") or {}                                # what the sessions before this one used
+            s.update(timesteps=run.get("timesteps", 0), choices=run.get("choices", 0), usd=run.get("usd", 0.0))
             s["big"] = whole(e["goal"]["goal"] if isinstance(e.get("goal"), dict) else e.get("goal"))
         elif k == "asking":
             s["asking"] = e["role"]
@@ -78,6 +81,8 @@ class Session:
         elif k == "local_goals":
             s["goals"], s["why"] = [{"text": g["goal"], "done": False} for g in e["goals"]], e.get("why")
             s["models"]["light"] = model_name(e.get("model"))
+        elif k == "action":
+            s["timesteps"] = e.get("total") or s["timesteps"] + ((e.get("result") or {}).get("frames") or 0)
         elif k == "battle_plan":
             s["plan"] = e["plan"]
         elif k == "choice":
@@ -107,7 +112,7 @@ class Session:
 
 class Live:
     def __init__(self, root="logs/rec"):
-        self.root, self.session, self.lock = root, None, Lock()
+        self.root, self.session, self.lock, self.good = root, None, Lock(), None
 
     def state(self):
         with self.lock:
@@ -120,7 +125,14 @@ class Live:
             else:
                 session = None
         try:
-            view = json.loads(get("/view", timeout=5))
+            for _ in range(5):
+                view = json.loads(get("/view", timeout=5))
+                if not str(view.get("note", "")).startswith("unreadable"):
+                    self.good = view
+                    break
+                time.sleep(.02)
+            else:
+                view = self.good or view                     # rather a moment old than half written
         except Exception:
             view = None
         return {"view": view, "session": session}

@@ -15,6 +15,7 @@ SCRIPT_MAGIC = 0x3643F
 PARTY_ENTRY = 2
 PLAYER_ENTRY = 1
 BAG_ENTRY = 3
+FLAGS_ENTRY, FLAGS_AT, GAME_COMPLETED = 4, 576, 2404      # the flags of the story come after 288 variables of 2 bytes
 POKEDEX_ENTRY = 7
 LAST_POKEMON = 493
 MON_SIZE = 236
@@ -33,7 +34,7 @@ def item(i):
 
 
 # where each pocket starts in the bag, and its size: (items, 4 bytes each)
-POCKETS = {"items": (0, 165), "key_items": (165, 50), "medicine": (327, 40), "berries": (367, 64), "balls": (431, 15), "battle_items": (446, 30)}
+POCKETS = {"items": (0, 165), "key_items": (165, 50), "machines": (215, 100), "medicine": (327, 40), "berries": (367, 64), "balls": (431, 15), "battle_items": (446, 30)}
 
 
 def pocket(raw):
@@ -73,12 +74,15 @@ def pokemon(raw):
     pid, flags, checksum = struct.unpack_from("<IHH", raw, 0)
     if pid == 0 and checksum == 0:
         return None
-    box = raw[8:136] if flags & 2 else _crypt(raw[8:136], checksum)
-    tail = raw[136:236] if flags & 1 else _crypt(raw[136:236], pid)
+    # the game opens a Pokemon in its place to look at it: for a moment the marks say one thing and the bytes another, so the bytes decide
+    boxes = [raw[8:136], _crypt(raw[8:136], checksum)][::1 if flags & 2 else -1]
+    box = next((b for b in boxes if sum(struct.unpack("<64H", b)) & 0xFFFF == checksum), boxes[0] if flags & 2 else None)
+    tails = [raw[136:236], _crypt(raw[136:236], pid)][::1 if flags & 1 else -1]
+    tail = next((t for t in tails if 0 < t[4] <= 100 and struct.unpack_from("<H", t, 6)[0] <= struct.unpack_from("<H", t, 8)[0] < 1000), None)
+    if box is None or tail is None:
+        return None
     order = SHUFFLE[((pid >> 13) & 31) % 24]
     block = {c: box[32 * i:32 * i + 32] for i, c in enumerate(order)}
-    if not flags & 2 and sum(struct.unpack("<64H", box)) & 0xFFFF != checksum:
-        return None
     moves = struct.unpack_from("<4H", block["B"], 0)
     pp = block["B"][8:12]
     status, level = struct.unpack_from("<IB", tail, 0)
@@ -88,6 +92,8 @@ def pokemon(raw):
 
 
 class Story:
+    torn = False                                  # a Pokemon was caught half written: read again
+
     def __init__(self, read):
         self.read = read
         self.fs = None
@@ -176,15 +182,22 @@ class Story:
         cap, n = struct.unpack("<II", self.read(a, 8))
         if cap != 6 or n > 6:
             return []
-        return [m for m in (pokemon(self.read(a + 8 + MON_SIZE * i, MON_SIZE)) for i in range(n)) if m]
+        out = [m for m in (pokemon(self.read(a + 8 + MON_SIZE * i, MON_SIZE)) for i in range(n)) if m]
+        self.torn = self.torn or len(out) < n
+        return out
 
     def trainer(self):
-        """{"badges", "money"} from the save data."""
+        """{"badges", "money", "champion"} from the save data."""
         a, _ = self.entry(PLAYER_ENTRY) if self.fs else (None, 0)
         if a is None:
             return None
         money, _, _, badges = struct.unpack("<IBBB", self.read(a + 4 + 20, 7))
-        return {"badges": badges.bit_count(), "money": money}
+        return {"badges": badges.bit_count(), "money": money, "champion": self.flag(GAME_COMPLETED)}
+
+    def flag(self, n):
+        """One of the story's yes-or-no marks (generated/vars_flags.txt of the decompilation)."""
+        a, _ = self.entry(FLAGS_ENTRY)
+        return a is not None and bool(self.read(a + FLAGS_AT + n // 8, 1)[0] >> n % 8 & 1)
 
     def bag(self, at=None):
         """The pockets that matter, from the save data or from a copy at `at` (battles use one)."""

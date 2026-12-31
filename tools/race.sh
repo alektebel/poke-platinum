@@ -16,7 +16,7 @@ while [ "$round" -le "$ROUNDS" ]; do
   for team in "$@"; do
     FAST_MODEL=jev
     case $team in
-      jev|juan|random) BIG_MODEL=claude:opus LIGHT_MODEL=claude:sonnet FAST_MODEL=$team ;;
+      jev|juan|juan-14b|random) BIG_MODEL=claude:opus LIGHT_MODEL=claude:sonnet FAST_MODEL=$team ;;
       claude) BIG_MODEL=claude:opus LIGHT_MODEL=claude:sonnet ;;
       sonnet) BIG_MODEL=claude:sonnet LIGHT_MODEL=claude:sonnet ;;
       qwen)   BIG_MODEL=unlimited:qwen/qwen4-35b LIGHT_MODEL=unlimited:qwen/qwen-3.8-27b ;;

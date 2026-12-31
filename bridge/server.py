@@ -27,19 +27,24 @@ def view(app):
     from bridge.battle import Battle
     from bridge.shop import Shop
     from bridge.story import Story
+    from bridge.teach import hidden_moves
     from bridge.world import NotInField, World
     read = app.sensor._read
     out = {"frame": app.frame, "controller": app.controller.name if app.controller else None,
-           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None, "bag": None, "trainer": None, "shop": None}
+           "last_result": app.last_result, "app": None, "script": None, "party": [], "field": None, "battle": None, "pokedex": None, "bag": None, "trainer": None, "shop": None, "hidden": []}
     try:
         s = Story(read)
-        out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex(), trainer=s.trainer())
+        out.update(app=s.app(), script=s.script(), party=s.party(), pokedex=s.pokedex(), trainer=s.trainer(), hidden=hidden_moves(s, app.rom))
+        if s.torn:
+            raise ValueError("a Pokemon caught half written")
         out["bag"] = {k: {i["name"]: i["count"] for i in v} for k, v in (s.bag() or {}).items() if v}
         shop = Shop(s, app.rom)
         out["shop"] = shop.view() if shop.at is not None else None
         b = Battle(read, app.rom)
         if b.ok:
             out["battle"] = b.view()
+            if b.story.torn:
+                raise ValueError("a Pokemon caught half written")
             return out                           # the map is unloaded meanwhile
         out["field"] = World(read, app.rom).view()
     except NotInField as e:

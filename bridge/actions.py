@@ -476,6 +476,8 @@ class Lead(Reported):
             return False
         s = Story(app.sensor._read)
         party = s.party()
+        if s.torn:
+            return False
         slot = next((i for i, m in enumerate(party) if m["pid"] == self.pid), None)
         if slot is None:
             return self.end(app, False, "not_in_party")

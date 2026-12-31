@@ -1,11 +1,12 @@
 import json
 
 from brain.agent import Agent
+from brain.cost import Meter
 
 
 def agent():
     a = Agent.__new__(Agent)
-    a.nuz = None
+    a.nuz, a.meter, a.stats = None, Meter(), {"jev": 0}
     a.links = {"House 1F": {"door to Town": "Town"}}
     a.ways = {"House 1F": ["door to Town", "stairs to House 2F"], "Town": ["door to House 1F", "north exit to Route 201"]}
     a.seen = {"House 1F", "Town", "Hello."}

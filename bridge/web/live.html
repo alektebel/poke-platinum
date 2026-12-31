@@ -17,6 +17,7 @@ body { background: var(--platinum); color: var(--ink); font: 16px/1.45 Schibsted
 .top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap); margin-bottom: 16px; }
 h1 { font-size: 24px; line-height: 1.2; letter-spacing: -.01em; }
 .where { font-size: 18px; color: var(--soft); text-align: right; }
+.steps { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; margin-left: auto; } .steps i { font-style: normal; font-variant-numeric: normal; }
 .page { display: grid; grid-template-columns: var(--w) minmax(420px, 1fr) minmax(320px, 420px); column-gap: var(--gap); row-gap: 16px; align-items: start; }
 
 /* the two consoles: the real one, and the one made of text */
@@ -78,10 +79,10 @@ body.stream { --w: 456px; height: 100vh; overflow: hidden; } .stream .off-air { 
 @media (prefers-reduced-motion: reduce) { .aim.new { animation: none; } .opt i, .party u { transition: none; } }
 </style>
 
-<div class="top"><h1>Pokémon Platinum, played from text</h1><p class="where" id="where"></p></div>
+<div class="top"><h1>Pokémon Platinum, played from text</h1><p class="steps" id="steps" title="Frames of the console that its actions used, 60 a second. Thinking does not count. Fewer is better."></p><p class="where" id="where"></p></div>
 <p class="off-air" id="off" hidden></p>
 <main class="page">
-  <div class="console real"><img id="screen" alt="The game's two screens"></div>
+  <div class="console real"><img id="screen" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="The game's two screens"></div>
   <div class="console text">
     <div class="upper" id="upper"><div class="map" id="map"></div><div class="fight" id="fight" hidden></div><div class="said" id="said" hidden></div></div>
     <div class="lower" id="choice"></div>
@@ -102,8 +103,8 @@ const esc = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const put = (id, html) => { const e = $(id); if (e.last !== html) { e.innerHTML = html; e.last = html; } };
 const level = p => p > .5 ? "good" : p > .2 ? "low" : "bad";
 const KIND = { "#": "wall", ".": "ground", '"': "grass", "~": "water", "@": "me", "v": "ledge", "<": "ledge", ">": "ledge", "^": "ledge" };
-const ASK = { place: "Where to go?", move: "What to do this turn?", answer: "What to answer?", send: "Who goes next?", "new move": "Which move to forget?" };
-let aimed = null, target = null;
+const ASK = { place: "Where to go?", move: "What to do this turn?", answer: "What to answer?", send: "Who goes next?", "new move": "Which move to forget?", teach: "Who learns it?", starter: "Which partner?" };
+let aimed = null, target = null, player = "Jev";
 
 /* The places behind Jev's last choice, found by name and distance when it arrives. The map gives out its letters again
    as the player moves, so the list takes each letter from the map. */
@@ -169,7 +170,7 @@ function drawChoice(c) {
   const steps = t => (letters && t.match(/, (\d+) steps/) || [])[1];
   const rows = c.options.map(o => `<div class="opt${letters ? "" : " plain"}${o.key === c.pick ? " pick" : ""}"><i style="width:${100 * (o.p ?? (o.key === c.pick))}%"></i>`
     + (letters ? `<span>${esc(target && target.n === c.n ? target.letters[o.key] : o.key)}</span>` : "") + `<span>${esc(short(o.text))}${steps(o.text) > 0 ? ", " + steps(o.text) + " steps" : ""}${more(o.text) && more(o.text) !== o.text ? `<em>${esc(more(o.text))}</em>` : ""}</span><span>${o.p == null ? "" : Math.round(100 * o.p) + "%"}</span></div>`);
-  put("choice", `<p class="ask"><span>${ASK[c.about] || "What to answer?"}</span><span>Jev, ${c.seconds.toFixed(2)} s</span></p>` + rows.join(""));
+  put("choice", `<p class="ask"><span>${ASK[c.about] || "What to answer?"}</span><span>${esc(player)}, ${c.seconds.toFixed(2)} s</span></p>` + rows.join(""));
 }
 
 const STREAM = new URLSearchParams(location.search).has("stream");        // for viewers: smoother, and no commands on screen
@@ -190,6 +191,8 @@ function draw({ view: v, session: s }) {
     if (v.party.length) put("party", v.party.map(m => { const p = m.hp / m.max_hp; return `<div><b>${esc(m.species)}</b><span>level ${m.level}, ${m.hp}/${m.max_hp} HP</span><span class="bar ${level(p)}"><u style="width:${100 * p}%"></u></span></div>`; }).join(""));
   }
   if (!s) return;
+  player = s.models.fast || "Jev";
+  put("steps", `${s.timesteps.toLocaleString("en").replace(/,/g, "<i>,</i>")} timesteps`);
   put("big", esc(s.big || "Thinking about where to go first")); const by = (role, name) => s.asking === role ? `<span class="busy">${esc(name)} is thinking</span>` : esc(name);
   put("big-by", by("big", s.models.big)); put("small-by", by("light", s.models.light)); put("plan-by", by("battle", s.models.battle));
   const now = s.goals.findIndex(g => !g.done);
@@ -199,7 +202,7 @@ function draw({ view: v, session: s }) {
   const label = { moved: "Moved", caught: "Caught", answered: "Answered", failed: "Did not work", battle: "", said: "", chose: "Chose", party: "Party", DEAD: "Dead" };
   put("log", s.log.slice(-14).reverse().map(l => { const k = l.kind in label ? label[l.kind] : l.kind[0].toUpperCase() + l.kind.slice(1); return `<p>${k ? `<b>${esc(k)}</b> ` : ""}${esc(l.text.replace(" -> ", " to ").replace(/^trainer: /, "Trainer battle: ").replace(/^wild Pokemon: /, "Wild Pokémon: "))}</p>`; }).join(""));
   const dex = v && v.pokedex, t = v && v.trainer;
-  put("numbers", `Jev has made ${s.choices} choices and the planners ${s.plans} plans, for $${s.usd.toFixed(2)} at list price.` + (dex ? ` ${dex.caught} species caught, ${dex.seen} seen, ${t ? t.badges : 0} of 8 badges.` : ""));
+  put("numbers", `${s.choices.toLocaleString("en")} choices so far. All models: $${s.usd.toFixed(2)} at list price.` + (dex ? ` ${dex.caught} species caught, ${dex.seen} seen, ${t ? t.badges : 0} of 8 badges.` : ""));
 }
 
 async function loop(work, ms) {

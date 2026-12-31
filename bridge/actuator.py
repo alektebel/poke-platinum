@@ -110,11 +110,11 @@ def execute(app, body):
             from bridge.controllers import DialogController
             return _start_controller(app, DialogController(body))
 
-        if action in ("go_to", "talk", "choose", "choose_starter", "battle", "hunt", "lead", "buy"):
-            from bridge import actions
+        if action in ("go_to", "talk", "choose", "choose_starter", "battle", "hunt", "lead", "buy", "teach"):
+            from bridge import actions, teach
             cls = {"go_to": actions.GoTo, "talk": actions.Talk, "choose": actions.Choose,
                    "choose_starter": actions.ChooseStarter,
-                   "battle": actions.BattleAct, "hunt": actions.Hunt, "lead": actions.Lead, "buy": actions.Buy}[action]
+                   "battle": actions.BattleAct, "hunt": actions.Hunt, "lead": actions.Lead, "buy": actions.Buy, "teach": teach.Teach}[action]
             app.last_result = None
             return _start_controller(app, cls(body))
 

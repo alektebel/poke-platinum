@@ -1,7 +1,7 @@
 """Juan, an open model that answers with one token, in the place of Jev: same questions, same kind of answer.
 
-It runs on this computer with llama.cpp (tools/juan.sh). Juan can choose between ten options at most, so longer lists go in groups that
-share their first option as a yardstick, which is what its author does too. Model: https://huggingface.co/sergiogmn/juan-mini-4b
+It runs on this computer with llama.cpp (tools/juan.sh, or tools/juan.sh 14b for the bigger one). Juan can choose between ten options at most, so longer lists go in groups that
+share their first option as a yardstick, which is what its author does too. Models: https://huggingface.co/sergiogmn/juan-mini-4b and juan-14b
 """
 import json
 import math
@@ -14,7 +14,7 @@ from brain.jev_api import ChoiceAnswer, JeVClient, JeVError
 
 LETTERS = "ABCDEFGHIJ"
 SYSTEM = "You are a decision engine. Reply with exactly one token from the allowed options."
-HEAT = 1.6408                    # the temperature its author fitted for choices: it makes the percentages honest, never changes the pick
+HEAT = {"juan-mini-4b": 1.6408, "juan-14b": 1.7386}      # the temperatures its author fitted for choices: they make the percentages honest, never change the pick
 
 
 def as_text(state):
@@ -32,10 +32,10 @@ def certainty(p, n):
     return max(0.0, (n * p - 1) / (n - 1)) if n > 1 else 1.0
 
 
-def answer(score):
+def answer(score, heat=HEAT["juan-mini-4b"]):
     """{option: log probability} -> ChoiceAnswer"""
     top = max(score.values())
-    w = {k: math.exp((v - top) / HEAT) for k, v in score.items()}
+    w = {k: math.exp((v - top) / heat) for k, v in score.items()}
     p = {k: v / sum(w.values()) for k, v in w.items()}
     pick = max(score, key=score.get)
     return ChoiceAnswer(choice=pick, probabilities=p, confidence=certainty(p[pick], len(p)))
@@ -45,6 +45,17 @@ class JuanClient:
     def __init__(self, base=None, model="juan-mini-4b", transport=None):
         self.base, self.model, self.last_usage = (base or os.environ.get("JUAN_URL") or "http://127.0.0.1:8095").rstrip("/"), model, {}
         self._http = httpx.Client(transport=transport)
+        if not transport:
+            self.check()
+
+    def check(self):
+        """The server must be running the Juan that was asked for, or a benchmark would name the wrong one."""
+        try:
+            on = self._http.get(f"{self.base}/lora-adapters", timeout=10).text
+        except httpx.HTTPError as e:
+            raise JeVError(f"Juan does not answer at {self.base} (start it with tools/juan.sh): {e}")
+        if self.model not in on:
+            raise JeVError(f"the server at {self.base} is not running {self.model}: start it with tools/juan.sh{' 14b' if '14b' in self.model else ''}")
 
     def letters(self, prompt, n):
         """Log probability of each of the first n letters as the next token."""
@@ -73,7 +84,7 @@ class JuanClient:
                 group = [first] + rest[i:i + 9]
                 got = self.letters(f"Context: {as_text(state)}\n\nQuestion: {q['instructions']}\nOptions:\n" + "\n".join(f"{c}) {q['criteria'][k]}" for c, k in zip(LETTERS, group)), len(group))
                 score.update({k: v - got[0] for k, v in zip(group, got)})
-            out[name] = answer(score or {first: 0.0})
+            out[name] = answer(score or {first: 0.0}, HEAT[self.model])
         return out
 
 
@@ -88,6 +99,6 @@ class RandomClient:
 def fast_player():
     name = os.environ.get("FAST_MODEL") or "jev"
     try:
-        return {"jev": JeVClient, "juan": JuanClient, "random": RandomClient}[name]()
+        return {"jev": JeVClient, "juan": JuanClient, "juan-14b": lambda: JuanClient(model="juan-14b"), "random": RandomClient}[name]()
     except KeyError:
-        raise JeVError(f"FAST_MODEL is jev, juan or random, not {name!r}")
+        raise JeVError(f"FAST_MODEL is jev, juan, juan-14b or random, not {name!r}")

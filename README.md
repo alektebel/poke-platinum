@@ -60,12 +60,13 @@ Each step carries a check that the code can verify, such as "is in Oreburgh City
 
 - **Fights:** Jev sees both Pokémon, what each move would do, and what a Potion would give back. When one faints, it chooses the next.
 - **Catching:** it also gets the balls as options, with the chance to catch now (the game's own formula) and after each attack.
+- **Hidden moves:** when an HM is in the bag and nobody knows it, the fast player chooses who learns it and code goes through the menus.
 - **Shops:** Sonnet writes the shopping list, and code checks it against the stock and the money.
 - **Getting stuck:** when nothing changes for a while, a watchdog presses A, then B, then goes back to the last save.
 
 ### What it cannot do yet
 
-Use Rock Smash and the other hidden moves, which the road after the first badge needs. Potions outside battle, double battles with two Pokémon of its own, and the PC boxes. Evolving is written and tested, but has not happened in the real game yet.
+Teach a hidden move to a Pokémon that already knows four moves. Rock Smash works in the real game; Cut, Surf, Strength and the others are taught the same way, but nothing has tried them on a tree, on water or on a boulder yet. Potions outside battle, double battles with two Pokémon of its own, and the PC boxes.
 
 ## Run it
 
@@ -99,7 +100,7 @@ probabilities, and what happens. It follows the newest session and only reads, s
     obs --profile Platinum --collection Platinum
 
 Put the address and the key of the stream in OBS (Settings, Stream), never in this repository. The scene shows http://127.0.0.1:7795/?stream, which says
-"Back in a moment" between two sessions. If the picture is black, turn off the browser hardware acceleration in OBS (Settings, Advanced).
+"Back in a moment" between two sessions. With `FAST_MODEL=juan-14b` it also starts Juan, with fewer layers on the graphics card (`LAYERS=24`) so that OBS fits beside him. If the picture is black, turn off the browser hardware acceleration in OBS (Settings, Advanced).
 
 `python -m tools.make_clip logs/clips/NAME.json` cuts a short tall clip for a phone out of recorded sessions; the format of the cut is in the file's help.
 
@@ -108,10 +109,17 @@ Put the address and the key of the stream in OBS (Settings, Stream), never in th
 `FAST_MODEL=juan` puts an open model that runs on this computer ([Juan](https://huggingface.co/sergiogmn/juan-mini-4b)) in the place of Jev; `FAST_MODEL=random` picks anything, to see how much the choices matter. Same save, same planners:
 
     tools/juan.sh                                                              starts Juan on the graphics card
+    tools/juan.sh 14b                                                          or the bigger one, for FAST_MODEL=juan-14b: it needs 8 GB on the card and 4 GB of memory
     tools/race.sh duel1 mart "map:Oreburgh City" 3 3600 jev juan random        not during a stream: the live page follows the newest session
     python -m tools.timesteps duel1                                            decisions and game time to each place
 
-Timesteps are decisions and frames of game time used by actions. The time a model thinks does not count.
+### Who finishes the game in fewer timesteps
+
+A timestep is one frame of the console that an action used, 60 a second. The time a model thinks does not count, so a slow model or a busy computer changes nothing.
+Forty hours of play are 8.6 million. The total goes from save to save and is on the live page; `tools.stream` also counts the sessions that got stuck and were thrown away, and it
+ends by itself when the game marks the story as completed (`--until champion`; `badges:3` works too). A fair run plays the whole way with the same models, from the same save:
+
+    FAST_MODEL=juan-14b python -m tools.stream bedroom
 
 ## Nuzlocke
 
