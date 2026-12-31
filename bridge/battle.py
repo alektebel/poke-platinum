@@ -23,6 +23,7 @@ POKEMON = (216, 172)
 BAG, HP_POCKET, BALLS_POCKET, USE, CLOSE = (40, 172), (64, 44), (192, 44), (104, 172), (236, 172)
 ITEMS = ((64, 32), (192, 32), (64, 80), (192, 80), (64, 128), (192, 128))
 NEXT_PAGE = (60, 172)
+FOES = {1: (192, 44), 3: (64, 44)}                 # who to hit, in a double battle
 PARTY = ((64, 24), (192, 32), (64, 72), (192, 80), (64, 120), (192, 128))
 SHIFT = (128, 76)
 OLD_MOVES = ((64, 72), (192, 72), (64, 120), (192, 120))      # on the screen that asks which move to forget
@@ -198,13 +199,18 @@ class Battle:
         ids = struct.unpack("<72H", self.read(sub["at"] + BAG_ITEMS, 144))[::2]
         return ids.index(item) if item in ids else None, self.read(self.story._u32(sub["at"]) + HP_PAGE, 1)[0]
 
+    def rival(self):
+        """Number of the rival to hit: in a double battle the second one once the first has fainted."""
+        first = self.mon(1)
+        return 3 if self.story._u32(self.bs + 0x2C) & 2 and not (first and first["hp"]) and self.mon(3) else 1
+
     def view(self):
         kind, n = self.menu()
         sub = self.submenu() if kind in (None, "yes_no") else None
         if sub:                                      # the number of the last question stays while the bag covers it
             kind = None
         t = self.story._u32(self.bs + 0x2C)
-        me, foe = self.mon(0), self.mon(1)
+        me, foe = self.mon(0), self.mon(self.rival())
         if me and foe:
             for m in me["moves"]:
                 if m.get("power"):

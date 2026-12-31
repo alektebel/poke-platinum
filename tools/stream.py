@@ -52,6 +52,14 @@ class Chain:
         return self.saves[-1]
 
 
+def stuck(name):
+    """The agent gave up on a screen it does not know: that save would start on the same screen."""
+    try:
+        return "stuck at a screen" in open(f"logs/{name}.log").read()[-3000:]
+    except OSError:
+        return False
+
+
 def forget_goals(name):
     """The next session keeps its memory but plans its small goals again."""
     path = f"logs/{name}.json"
@@ -89,7 +97,7 @@ def main():
                 stop.append(2)
             time.sleep(.5)
         saved = os.path.exists(f"rom/states/{name}.ds0") and os.path.exists(f"logs/{name}.json")
-        if not stop and chain.ended(name, time.time() - t, saved):
+        if not stop and chain.ended(name, time.time() - t, saved and not stuck(name)):
             forget_goals(chain.last)
             print(f"  it ended after {time.time() - t:.0f} s: see logs/{name}.log", flush=True)
             time.sleep(min(60, 5 * chain.short))

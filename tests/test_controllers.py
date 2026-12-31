@@ -33,6 +33,8 @@ def play(monkeypatch, body, menu_of, limit=5000):
 
         def __init__(self, read):
             now = menu_of(app)
+            self.app = {"overlay": actions.OVERLAY} if now == "evolution" else None
+            now = None if now == "evolution" else now
             self.ok = now is not None
             self.now = now or (None, 0, None)
 
@@ -50,6 +52,9 @@ def play(monkeypatch, body, menu_of, limit=5000):
 
         def buttons(self, sub):
             return [{"pid": "aa"}, {"pid": "bb"}]
+
+        def rival(self):
+            return 1
 
         def read(self, a, n):
             return bytes(n)                          # first page of the pocket
@@ -125,3 +130,22 @@ def test_the_bag_is_seen_although_the_last_question_left_its_number(monkeypatch)
         return (None, 0, "JEV used one Poke Ball!") if len(app.held) < 3 else None
     app, r = play(monkeypatch, {"do": "ball", "slot": 0}, game)
     assert app.touched == [actions.BAG, actions.BALLS_POCKET, actions.ITEMS[0], actions.USE] and r["end"] == "over"
+
+
+def test_a_double_battle_asks_whom_to_hit(monkeypatch):
+    """The question comes a moment after the move, when the controller already thinks it is done."""
+    def game(app):
+        n = len(app.touched)
+        if n < 2:
+            return ("command", 1, "What will TURTWIG do?") if n == 0 else ("moves", 11, "What will TURTWIG do?")
+        if n == 2:
+            return (None, 0, "What will TURTWIG do?") if app.frame < 90 else ("target", 12, "What will TURTWIG do?")
+        return (None, 0, "TURTWIG used Tackle!") if len(app.held) < 5 else ("command", 1, "What will TURTWIG do?")
+    app, r = play(monkeypatch, {"do": "move", "slot": 0}, game)
+    assert app.touched == [FIGHT, SLOTS[0], actions.FOES[1]] and "TURTWIG used Tackle!" in r["said"]
+
+
+def test_an_evolution_only_gets_a(monkeypatch):
+    """B would stop it."""
+    app, r = play(monkeypatch, {"do": "none"}, lambda a: "evolution" if len(a.held) < 6 else None)
+    assert set(app.held) == {"A"} and r["ok"] and r["end"] == "over"

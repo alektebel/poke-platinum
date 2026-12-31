@@ -16,6 +16,7 @@ from urllib.parse import quote
 from brain.cost import Meter
 from brain.diary import Diary
 from brain.goals import CHECKS, OUTSIDE, clean_goal, is_done
+from brain.juan import fast_player
 from brain.llm import BATTLE, BIG, LIGHT, LLM, LLMError
 from brain.nuzlocke import Nuzlocke
 from tools.play import cmd, get
@@ -61,7 +62,7 @@ class Agent:
                  nuz=None, tactics=None, game_minutes=None, usd=None):
         self.mission, self.until, self.say = mission, until, say
         self.big_llm, self.light_llm = big or LLM(BIG, think=True), light or LLM(LIGHT, think=False)
-        self.jev = fast or jev.JeVClient()
+        self.jev = fast or fast_player()
         self.diary = diary or Diary()
         self.dex = None               # last Pokedex count
         self.meter = Meter()
@@ -124,10 +125,29 @@ class Agent:
                 v = self.view()
                 self.played += (v["last_result"] or {}).get("frames") or 0
                 self.diary.add("action", did=body, result=v["last_result"])
-                return v
+                return self.watchdog(body, v)
             time.sleep(0.03)
         cmd({"action": "stop_goal"})
         return self.view()
+
+    same = (None, 0)
+
+    def watchdog(self, body, v):
+        """The same kind of action with the same end, and nothing changed in the game: a screen this code does not know. Try A, then B, then give up."""
+        r, b, f = v.get("last_result") or {}, v.get("battle") or {}, v.get("field") or {}
+        now = json.dumps([body.get("action"), body.get("do"), r.get("end"), r.get("said"), v.get("app"), (v.get("script") or {}).get("text"), b.get("text"),
+                          (b.get("foe") or {}).get("hp"), [(m["hp"], m["level"]) for m in v.get("party") or []], (f.get("map") or {}).get("id"), f.get("player")], sort_keys=True, default=str)
+        self.same = (now, self.same[1] + 1 if now == self.same[0] else 1)
+        n = self.same[1]
+        if n in (8, 12, 16, 20):
+            key = "A" if n in (8, 16) else "B"
+            self.note("stuck", f"the same thing {n} times: pressing {key}")
+            self.press(key)
+            return self.view()
+        if n >= 25:
+            self.note("stuck", "nothing helps: this session ends")
+            self.ended, self.until_t = "stopped: stuck at a screen this code does not know", 0
+        return v
 
     def press(self, key, wait=30):
         cmd({"action": "tap", "key": key, "frames": 6})
@@ -400,7 +420,7 @@ class Agent:
                 self.seen.add(self.place)
                 if self.nuz:
                     self.nuz.visit(self.place)
-            self.ended = self.enough()
+            self.ended = self.ended or self.enough()          # the watchdog may have ended it already
             if self.ended:
                 self.say(self.ended)
                 break
@@ -727,14 +747,14 @@ def main():
             agent.load(a.state)
         if folder:
             cmd({"action": "film", "folder": folder})
-        agent.diary.add("start", mission=a.mission, until=a.until, big=BIG, light=LIGHT, battle=BATTLE if a.nuzlocke else None, resumed=bool(agent.big), goal=agent.big, goals=agent.local)
+        agent.diary.add("start", mission=a.mission, until=a.until, fast=agent.jev.model, big=BIG, light=LIGHT, battle=BATTLE if a.nuzlocke else None, resumed=bool(agent.big), goal=agent.big, goals=agent.local)
         t0, frame0 = time.time(), json.loads(get("/ping"))["frame"]
         try:
             ok = agent.run(a.steps, a.seconds)
             v, planners = agent.view(), {**agent.big_llm.used, **agent.light_llm.used, **agent.battle_llm.used}
             models = {m.split("|")[0] for m in (BIG, LIGHT, BATTLE)}
             with open("logs/benchmark.jsonl", "a") as f:
-                f.write(json.dumps({"name": a.record, "t": round(t0), "from": a.start, "until": a.until, "limit": a.seconds, "reached": ok, "big": BIG.split("|")[0],
+                f.write(json.dumps({"name": a.record, "t": round(t0), "from": a.start, "until": a.until, "limit": a.seconds, "reached": ok, "fast": agent.jev.model, "played": agent.played, "big": BIG.split("|")[0],
                                     "light": LIGHT.split("|")[0], "mixed": not set(planners) <= models, "ended": agent.ended,
                                     "nuzlocke": agent.nuz and {**agent.nuz.score(v["party"], v.get("trainer")), "model": BATTLE.split("|")[0], "game_minutes": a.game_minutes, "played_minutes": round(agent.played / 3600, 1)},
                                     "seconds": round(time.time() - t0, 1), "game_frames": v["frame"] - frame0, "stats": agent.stats,

@@ -55,3 +55,14 @@ def test_obs_setup_adds_its_own_files_only_once_and_holds_no_key(tmp_path, monke
     assert [x["id"] for x in s["sources"]] == ["browser_source", "scene"] and s["sources"][0]["settings"]["css"] == ""      # OBS would make the page see-through
     with pytest.raises(SystemExit):
         mod.main()
+
+
+def test_a_session_that_ends_stuck_is_not_played_on(tmp_path, monkeypatch):
+    from tools.stream import stuck
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "b.log").write_text("...\nstopped: stuck at a screen this code does not know\nagent exit 1\n")
+    (tmp_path / "logs" / "c.log").write_text("stopped: {'jev': 9}, 1800 s\nagent exit 1\n")
+    assert stuck("b") and not stuck("c") and not stuck("none")
+    c = Chain("a")
+    assert c.ended("b", 1700, saved=not stuck("b")) and c.last == "a"      # also when it got stuck after a long time

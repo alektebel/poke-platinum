@@ -3,7 +3,7 @@
 Each one ends by itself and leaves `result` = {"ok": bool, "end": why, ...}; the bridge keeps the
 last one for GET /view, so a planner can tell what really happened.
 """
-from bridge.battle import BACK, BAG, BALLS_PAGE, BALLS_POCKET, HP_POCKET, CLOSE, FIGHT, ITEMS, NEXT_PAGE, NO, OLD_MOVES, PARTY, POKEMON, RUN, SHIFT, SLOTS, USE, YES, Battle
+from bridge.battle import BACK, BAG, BALLS_PAGE, BALLS_POCKET, HP_POCKET, CLOSE, FIGHT, FOES, ITEMS, NEXT_PAGE, NO, OLD_MOVES, OVERLAY, PARTY, POKEMON, RUN, SHIFT, SLOTS, USE, YES, Battle
 from bridge.controllers import Controller
 from bridge import shop as shop_states
 from bridge.shop import Shop
@@ -303,6 +303,7 @@ class BattleAct(Reported):
         self.ready = 0
         self.quiet = 0
         self.out = 0
+        self.evolving = False
 
     def step(self, app):
         self.ticks += 1
@@ -311,10 +312,23 @@ class BattleAct(Reported):
         if app.frame % 2:
             return False
         b = Battle(app.sensor._read)
+        if self.evolving and b.app and not (b.ok and b.menu()[0] == "command"):      # only A here: B stops an evolution
+            self.cool = (self.cool or 16) - 1
+            if self.cool == 8:
+                app.release_all()
+            elif self.cool == 0:
+                app.hold(["A"])
+            t = b.text() if b.ok else None
+            if t and t not in self.lines:
+                self.lines.append(t)
+            return False
         if not b.ok:
             self.out += 1
             app.release_all()
             if self.out < 30:
+                return False
+            if b.app and b.app["overlay"] == OVERLAY:          # the battle is over but its screen stays: someone evolves
+                self.evolving, self.cool = True, 0
                 return False
             return self.end(app, True, "app_opened" if b.app else "over", said=self.lines, overlay=b.app and b.app["overlay"])
         self.out = 0
@@ -339,6 +353,11 @@ class BattleAct(Reported):
             return self.in_submenu(app, b, sub)
         if self.asked in ("bag", "party"):
             self.done = True                          # the menu closed: the turn goes on
+        if kind == "target" and self.do == "move" and self.refused < 6:      # a double battle: which rival?
+            app.touch(*FOES[b.rival() if self.refused < 3 else 4 - b.rival()])
+            self.refused += 1
+            self.cool = 16
+            return False
         if self.done:
             if kind == "yes_no" and "nickname" in (t or "").lower():
                 app.touch(*NO)

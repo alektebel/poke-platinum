@@ -13,7 +13,8 @@ FILE = "logs/benchmark.jsonl"
 
 
 def planners(r):
-    return " + ".join(dict.fromkeys((r["big"], r["light"])))
+    fast = r.get("fast") or "jev"
+    return " + ".join(dict.fromkeys((r["big"], r["light"]))) + ("" if fast.startswith("jev") else f", played by {fast}")
 
 
 def groups(rows):
