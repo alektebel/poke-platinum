@@ -18,5 +18,5 @@ cd "${JUAN_DIR:-$DIR}" || exit 1
 LD_LIBRARY_PATH=$L:$L/cuda_v13 GGML_BACKEND_PATH=$L/cuda_v13/libggml-cuda.so setsid nohup "${LLAMA_SERVER:-$L/llama-server}" -m $BASE \
   --lora $LORA $FIT --host 127.0.0.1 --port 8095 > server.log 2>&1 &
 i=0
-until curl -s -m 2 localhost:8095/health | grep -q '"ok"'; do i=$((i+1)); [ $i -gt 120 ] && { tail -3 server.log; exit 1; }; sleep 1; done
+until curl -s -m 2 localhost:8095/health | grep -q '"ok"'; do i=$((i+1)); [ $i -gt 300 ] && { tail -3 server.log; exit 1; }; sleep 1; done
 curl -s localhost:8095/lora-adapters | grep -q "${LORA%-lora*}" && echo "${LORA%-lora*} is ready on port 8095"

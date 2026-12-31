@@ -136,3 +136,16 @@ def test_the_live_page_never_shows_a_half_read_view(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "get", lambda *a, **k: json.dumps(views.pop(0)))
     page = live.Live(str(tmp_path))
     assert page.state()["view"]["party"] == ["good"] and page.state()["view"]["party"] == ["good"] and not views
+
+
+def test_an_unknown_screen_is_left_if_there_is_a_way_out(monkeypatch):
+    """Through the main loop: the third key closes it; a screen that nothing closes ends the session."""
+    monkeypatch.setattr(mod, "cmd", lambda *a, **k: {})
+    for closes, ended in ((3, False), (99, True)):
+        a, keys, said = quiet(agent()), [], []
+        a.say, a.ended, a.keep, a.big, a.enough, a.until, a.dex = said.append, None, None, None, lambda: None, "party:1", None
+        a.press = lambda key, wait: keys.append(key)
+        a.screen = lambda v: False
+        a.view = lambda: {"app": None if len(keys) >= closes else {"overlay": 5}, "field": None, "script": None, "party": ["one"], "trainer": None}
+        assert a.run(steps=100, seconds=60) is not ended
+        assert any("stopped at a screen" in x for x in said) is ended and len(keys) == (len(a.WAY_OUT) if ended else 3)

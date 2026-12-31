@@ -17,6 +17,7 @@ from brain.cost import Meter
 from brain.diary import Diary
 from brain.goals import CHECKS, OUTSIDE, clean_goal, is_done
 from brain.juan import fast_player
+from brain.landmarks import Landmarks
 from brain.llm import BATTLE, BIG, LIGHT, LLM, LLMError
 from brain.nuzlocke import Nuzlocke
 from tools.play import cmd, get
@@ -87,7 +88,9 @@ class Agent:
         self.keep = None              # file the run is saved to
         self.stats = {"jev": 0, "light": 0, "big": 0, "low": 0}
 
-    who, badges, played, until = "jev", None, 0, None
+    who, badges, played, until, lost = "jev", None, 0, None, 0
+    marks = Landmarks()           # records nothing until a run has a name
+    WAY_OUT = ("B", "B", "B", "A", "B", "B", "B", "START", "A", "B", "B", "A", "B", "B")      # on an unknown screen, one after another
     before = {"timesteps": 0, "choices": 0, "usd": 0.0, "players": []}      # of the sessions that this one goes on from
 
     # -- resume ------------------------------------------------------------
@@ -453,6 +456,7 @@ class Agent:
                 self.dex = v["pokedex"]
                 self.say(f"   pokedex: {self.dex['seen']} seen, {self.dex['caught']} caught")
                 self.diary.add("event", event="pokedex", text=f"{self.dex['seen']} seen, {self.dex['caught']} caught", **self.dex)
+            self.marks.look(v)
             if v.get("trainer") and v["trainer"]["badges"] != self.badges:
                 if self.badges is not None:
                     self.note("badge", f"{v['trainer']['badges']} of 8, after {self.totals()['timesteps']:,} timesteps")
@@ -461,9 +465,16 @@ class Agent:
                 self.note("champion", f"THE GAME IS COMPLETED after {self.totals()['timesteps']:,} timesteps")
                 return True
             if v["app"]:
-                if not self.screen(v):
+                if self.screen(v):
+                    self.lost = 0
+                elif self.lost >= len(self.WAY_OUT):
                     self.say(f"stopped at a screen I cannot handle yet: overlay {v['app']['overlay']}")
                     break
+                else:
+                    if not self.lost:
+                        self.note("stuck", f"a screen this code does not know (overlay {v['app']['overlay']}): looking for the way out")
+                    self.press(self.WAY_OUT[self.lost], wait=60)
+                    self.lost += 1
                 continue
             if self.finished(v) and not v["script"]:
                 self.say(f"\nREACHED {self.until} after {n} decisions, {time.time() - t0:.0f} s, {self.stats}")
@@ -656,6 +667,8 @@ class Agent:
                 if nuz:
                     nuz.battle_over()
                 self.bury([{**m, "hp": 0} for m in team] if lost else v["party"], foe_name)      # after a defeat the game heals them at once
+                if lost:
+                    self.marks.defeat(foe_name or "?", place=self.place)
                 if nuz and lost:
                     nuz.over = f"lost the battle against {foe_name}"
                 if lost or fainted or p and p["hp"] < p["max_hp"] / 2:       # an easy win changes nothing in the plan
@@ -717,6 +730,7 @@ class Agent:
                 self.note("failed", f"teaching {h['move']} to {able[pick]['species']}: {r.get('end')}")
                 return True
             self.note("taught", f"{able[pick]['species']} knows {h['move']} now: it {HIDDEN_USE.get(h['move'], 'works outside battle')}")
+            self.marks.add("taught", f"{h['move']} to {able[pick]['species']}", place=getattr(self, "place", None))
             for t in self.tried.values():                  # what was closed may be open with it
                 t["n"], t["stale"] = 0, False
             self.replan = f"{able[pick]['species']} learned {h['move']}"
@@ -800,6 +814,7 @@ def main():
             agent.load(a.state)
         if os.environ.get("RUN_TOTAL"):              # the stream went back to an older save: what was lost still counts
             agent.before = {**agent.before, **json.loads(os.environ["RUN_TOTAL"])}
+        agent.marks = Landmarks(os.environ.get("LANDMARKS"), agent.totals, {"fast": agent.jev.model, "big": BIG, "light": LIGHT})
         if folder:
             cmd({"action": "film", "folder": folder})
         agent.diary.add("start", mission=a.mission, until=a.until, fast=agent.jev.model, big=BIG, light=LIGHT, battle=BATTLE if a.nuzlocke else None, resumed=bool(agent.big), goal=agent.big, goals=agent.local, run=agent.before)

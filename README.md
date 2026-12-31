@@ -113,13 +113,22 @@ Put the address and the key of the stream in OBS (Settings, Stream), never in th
     tools/race.sh duel1 mart "map:Oreburgh City" 3 3600 jev juan random        not during a stream: the live page follows the newest session
     python -m tools.timesteps duel1                                            decisions and game time to each place
 
+### A run of days, alone
+
+    cp rom/states/bedroom.ds0 rom/states/juan14b0.ds0      the name of the save is the name of the run
+    tools/alone.sh start juan14b0                          a new run in the background, with Juan 14B and a frozen copy of the code
+    tools/alone.sh status                                  how far it is, with the last landmarks
+    tools/alone.sh stop                                    saves and stops; "start" without a name goes on
+    python -m brain.landmarks juan14b                      when it reached each place, badge, Pokémon and key item: clock, timesteps, choices
+    python -m brain.landmarks juan14b jev                  two runs side by side
+
+It starts again by itself after a crash, starts Juan again if he falls, waits while Claude does not answer, keeps the laptop awake, and stops after five hours without anything new.
+
 ### Who finishes the game in fewer timesteps
 
 A timestep is one frame of the console that an action used, 60 a second. The time a model thinks does not count, so a slow model or a busy computer changes nothing.
 Forty hours of play are 8.6 million. The total goes from save to save and is on the live page; `tools.stream` also counts the sessions that got stuck and were thrown away, and it
-ends by itself when the game marks the story as completed (`--until champion`; `badges:3` works too). A fair run plays the whole way with the same models, from the same save:
-
-    FAST_MODEL=juan-14b python -m tools.stream bedroom
+ends by itself when the game marks the story as completed (`--until champion`; `badges:3` works too). A fair run plays the whole way with the same models, from `bedroom`.
 
 ## Nuzlocke
 
