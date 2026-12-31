@@ -1,93 +1,89 @@
-# jev-platinum
+# An AI plays Pokémon Platinum by reading it
 
-AI-agent bridge for Pokémon Platinum (NDS, US Rev 0). A localhost HTTP bridge wraps the
-DeSmuME emulator (via `py-desmume`), exposing game state and validated actions so an LLM
-"System 2" brain can set goals while deterministic controllers ("System 1") execute
-frame-level input.
+[![The text the AI reads beside the real game](docs/demo.gif)](docs/video.mp4)
 
-Mirrors the architecture of `jev-mindustry`: Sensor → `/state`, Actuator → `/command`.
+It never looks at the screen. The game's memory becomes text: a map made of characters, what people say, who is fighting. Claude plans, a fast model called [Jev](https://typesafe.ai) makes every choice, and plain code does the walking and presses the buttons.
 
-## Layout
+**[Watch the video](docs/video.mp4)** (49 seconds, no sound).
 
-- `bridge/emu.py` — DeSmuME wrapper: frame loop, keypad/touch injection, savestates, window
-- `bridge/server.py` — HTTP bridge (`/state`, `/catalog`, `/ping`, `/screen`, `/command`,
-  `/events`, `/memory`, `/telemetry`) + live dashboard at `/`
-- `bridge/actuator.py` — validated action execution on the emu thread
-- `bridge/sensor.py` — RAM → JSON snapshot (calibration in progress)
-- `bridge/controllers.py` — System 1: dialog/menu/battle/walk controllers
-- `bridge/telemetry.py` — session telemetry: System 2 goals, jev's actions, live System 1 state
-- `bridge/experiment.py` — experiment recorder: JSONL trace of everything crossing the bridge
-- `bridge/web/index.html` — realtime dashboard (no build step, plain HTML/JS)
-- `tools/` — driving/calibration scripts used to play through the intro
-- `tools/trace.py` — inspect experiment traces (`list`, `summary`, `timeline`,
-  `commands`, `path`, `report`, `close`)
-- `experiments/exp_<ts>/` — recorded runs: `trace.jsonl`, `shots/`, `meta.json`,
-  `summary.json`
+## How far it got
 
-## Run
+From its first Pokémon to its first badge, won with 4 HP left:
 
-```bash
-pip install py-desmume py7zr pillow
-python3 run_bridge.py                # windowed, port 7790
-python3 tools/play.py state          # inspect game state
-python3 tools/play.py shot out.png   # save a frame
+| | |
+|---|---|
+| Choices by Jev | 318, about 0.17 seconds each |
+| Plans by Claude | 94: 8 big goals and 86 lists of steps |
+| Game time | 73 minutes |
+| Model calls | $2.12 at list price |
+
+It was not one sitting. The game was saved and loaded again while the code learned new screens, such as shops and evolutions.
+
+## What it reads
+
+This is Sandgem Town. `@` is the player, `#` is blocked, `"` is tall grass, `v` is a ledge, and each letter is a place it can choose:
+
+```text
+""##vvvvv########vvvvvvvvv###
+""##.....########.........###
+""""......""""""...T......###
+""""......""""""..........###
+""""......""""""..........###
+################..........###
+################....A.....###
+####################@.....###
+####################......###
+################..........###
+################......#######
+################......#######
+####I##....##E##D....B#C#####
+.K........................###
+
+A) north exit to Route 202, 1 steps [been there]
+C) door to Sandgem Town Mart, 14 steps [never used]
+E) door to Sandgem Town Pokemon Center 1F, 18 steps [never used]
+I) door to Sandgem Town Pokemon Research Lab, 27 steps [been there and was told: "Rowan: Hm! Good answer! ...
 ```
 
-Then open **http://127.0.0.1:7790/** in a browser for the live dashboard:
+The step was "Enter the Pokemon Center", and Jev picked `E`. (Some rows and options are left out here.)
 
-- left: DS screens (streamed), game state chips, dialog text, event stream
-- right: System 2 main goal (+ goal history), live System 1 controller
-  (phase/progress bar), and the action log — every `/command` jev executed,
-  with its full input/result behind a "see more" expander
+## Who decides what
 
-System 2 declares the main goal with either:
-
-```json
-{"action": "set_goal", "text": "Get the starter from Rowan"}
-{"action": "walk_to", "x": 3, "z": 5, "goal": "walk to the stairs"}
-```
-
-## Playing from text only (Jev)
-
-The game is turned into text from its memory, so nothing has to be recognised in the image:
-
-- `bridge/world.py` — ASCII map (`@` player, `#` wall, `"` tall grass, `~` water, letters = places) plus a list of
-  the places with their distance, and the shortest walk to each (ledges, one-way tiles, people)
-- `bridge/story.py` — dialog text, open menus, the party; `bridge/battle.py` — both Pokémon, moves, battle menus
-- `bridge/rom.py` — terrain and move data read from the ROM
-- `bridge/actions.py` — what the code does alone: `go_to`, `talk`, `choose`, `choose_starter`, `battle`
-- `GET /view` returns all of it; the dashboard shows it next to the screen as "what jev reads"
-
-`brain/agent.py` decides, in four layers:
-
-| Layer | Who | Decides |
+| | Who | For example |
 |---|---|---|
-| Big goal | Claude Opus (`BIG_MODEL`, about 4 s, once) | e.g. "get the first Pokémon" |
-| Local goals | Claude Sonnet (`LIGHT_MODEL`, about 6 s) | 3 to 6 small steps, each with a check the code can verify |
-| Choice | Jev (about 0.2 s) | which place, which answer, which move |
-| Movement | code | the route and the buttons |
+| Big goal | Claude Opus | "Beat Roark, the Oreburgh Gym Leader, and get his Badge" |
+| Steps | Claude Sonnet | 3 to 6 small ones: "Talk to the nurse to heal the whole party" |
+| Choice | Jev | which place, which answer, which move, when to throw a ball |
+| Movement | code | the shortest way there, and every button |
 
-Claude is asked through `claude -p`, so it needs Claude Code logged in and uses that plan's quota. If it fails, Qwen on
-QDivZero answers. For Qwen only: `BIG_MODEL=unlimited:qwen/qwen4-35b LIGHT_MODEL=unlimited:qwen/qwen-3.8-27b`.
+Each step carries a check that the code can verify, such as "is in Oreburgh City" or "has 6 balls", so no model decides by itself that something is finished. Sonnet plans again when somebody says something new, a road stays closed, Jev is unsure or nothing new happens.
 
-The light model plans again when somebody says something new, a road stays closed, Jev is unsure or nothing new happens.
+- **Fights:** Jev sees both Pokémon, what each move would do, and what a Potion would give back. When one faints, it chooses the next.
+- **Catching:** it also gets the balls as options, with the chance to catch now (the game's own formula) and after each attack.
+- **Shops:** Sonnet writes the shopping list, and code checks it against the stock and the money.
+- **Getting stuck:** when nothing changes for a while, a watchdog presses A, then B, then goes back to the last save.
+
+### What it cannot do yet
+
+Use Rock Smash and the other hidden moves, which the road after the first badge needs. Potions outside battle, double battles with two Pokémon of its own, and the PC boxes. Evolving is written and tested, but has not happened in the real game yet.
+
+## Run it
+
+You need Linux, Python 3.12, `xvfb-run`, `ffmpeg`, your own copy of Pokémon Platinum (US version) in `rom/`, a key for Jev in `JEV_TOKEN`, and Claude Code logged in: Claude is asked through `claude -p` and uses that plan's quota. No part of the game is in this repository.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install py-desmume pillow httpx pytest
-tools/bridge.sh rom/states/bedroom.ds0             # bridge on a virtual display on this computer
-tools/torre.sh rom/states/bedroom.ds0              # or on another computer (address in .remote.env), with port 7790 forwarded
-.venv/bin/python -m brain.agent --until party:1    # needs JEV_TOKEN, and claude or QDIV_key
-.venv/bin/python -m brain.agent --resume           # go on with the saved plan
-tools/session.sh starter "map:Sandgem Town" try2   # all of it unattended: load, play, save the game, stop
-.venv/bin/python -m pytest -q tests                # no ROM needed
+.venv/bin/python -m pytest -q tests                # needs neither the game nor a key
+
+mkdir -p rom/states
+.venv/bin/python run_bridge.py                     # the emulator, on port 7790
+.venv/bin/python tools/intro.py rom/states/bedroom.ds0      # in another terminal: from "New game" to the bedroom, then saves
+
+tools/session.sh bedroom party:1 starter           # load, play until it has a Pokemon, save as "starter", stop
+tools/session.sh starter "map:Sandgem Town" sandgem
 ```
 
-Catching: when a wild Pokémon is not in the Pokédex yet and there are balls, Jev also gets the balls as options, with the
-chance to catch it now (the game's own formula) and the chance after each attack. In the grass the code paces to and fro
-until something appears. When a Pokémon faints, Jev chooses the next one. `MISSION="..." tools/session.sh ...` changes what
-the big goals aim at.
-
-Shops: the light model writes the shopping list, code checks it against the stock and the money. Written but not yet seen in the real game: potions in battle, replacing a move. Not handled yet: evolution, potions outside battle, double battles, PC boxes.
+`MISSION="..." tools/session.sh ...` changes what the big goals aim at. `BIG_MODEL` and `LIGHT_MODEL` change who plans; if Claude fails, Qwen on QDivZero answers when there is a `QDIV_key`. `tools/torre.sh` runs the emulator on another computer (address in `.remote.env`).
 
 ## Watch it live
 
@@ -106,6 +102,16 @@ Put the address and the key of the stream in OBS (Settings, Stream), never in th
 "Back in a moment" between two sessions. If the picture is black, turn off the browser hardware acceleration in OBS (Settings, Advanced).
 
 `python -m tools.make_clip logs/clips/NAME.json` cuts a short tall clip for a phone out of recorded sessions; the format of the cut is in the file's help.
+
+## Jev against Juan
+
+`FAST_MODEL=juan` puts an open model that runs on this computer ([Juan](https://huggingface.co/sergiogmn/juan-mini-4b)) in the place of Jev; `FAST_MODEL=random` picks anything, to see how much the choices matter. Same save, same planners:
+
+    tools/juan.sh                                                              starts Juan on the graphics card
+    tools/race.sh duel1 mart "map:Oreburgh City" 3 3600 jev juan random        not during a stream: the live page follows the newest session
+    python -m tools.timesteps duel1                                            decisions and game time to each place
+
+Timesteps are decisions and frames of game time used by actions. The time a model thinks does not count.
 
 ## Nuzlocke
 
@@ -134,33 +140,12 @@ Route 202 with Turtwig and the first five Poké Balls. `BATTLE_MODEL` writes the
     python -m tools.benchmark                # how many got there, time, choices, plans and cost per team
 
 - Planning models are `claude:...` (`claude -p`), `codex:...` (`codex exec`, read-only), `vibe:...` (Mistral) or `unlimited:...` (QDivZero). Jev makes the choices in all teams.
+- `python -m tools.make_intro` makes the video at the top of this page.
 - The cost is the pay-as-you-go list price, to compare models; a subscription does not charge it. Prices, with source and date, are in `brain/prices.json`; `claude -p` reports its own.
 - `PLATINUM_PORT=7791` runs a second emulator beside the first.
 
-## Status
+## Inside
 
-- Bridge, input injection, touch, savestates, screenshots: working
-- Sensor RAM map: wired and verified against live gameplay
-  - `sFieldSystem` static (0x021BF680, or 0x021C07DC while a battle reuses it) → FieldSystem → Location / PlayerAvatar / MapObject
-  - `/state` returns scene, map id, player grid x/z/facing, gender
-  - Party: entry 2 of the SaveData body, decrypted in `bridge/story.py`
-- Intro automation: title → Rowan script → bedroom driven by `tools/driver.py`
-  (note: intro touch boxes need ≥10-frame key holds; bottom screen starts at
-  composite row 196 of 388)
-- Savestates: `rom/states/bedroom.ds0` = post-intro bedroom, control returned
-- System 2 harness (`tools/brain.py`) + System 1 controllers: drives the map
-  autonomously (frontier BFS over visited tiles, learned walls are *edges*,
-  failed walk targets are memoized; WalkController aborts early on
-  blocked/unreachable instead of burning its frame budget, and only aligned
-  bumps count as wall evidence)
+[docs/INTERNALS.md](docs/INTERNALS.md) has the layout of the bridge, its endpoints, the first dashboard and the addresses in the game's memory.
 
-## Sensor map (calibrated)
-
-```
-sFieldSystem (0x021BF680) -> FieldSystem*
-FS+0x0C SaveData*   FS+0x1C Location*   FS+0x38 MapObjectManager*   FS+0x3C PlayerAvatar*
-Location:    mapHeaderID@0  warpId@4  x@8  z@0xC  facing@0x10
-PlayerAvatar: gender@0x20   MapObject*@0x30
-MapObject:   facingDir@0x28  x@0x64  y@0x68  z@0x6C  pos.fx32@0x70
-sSaveDataPtr (0x021C0794) -> SaveData*  (body @+0x14; page table @+0x20024, party = entry 2)
-```
+Pokémon belongs to Nintendo, Creatures and GAME FREAK. This is a fan experiment and has nothing to do with them.

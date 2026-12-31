@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import faulthandler
+import glob
 import signal
 import sys
 
@@ -11,7 +12,7 @@ from bridge.emu import EmuApp
 
 def main():
     ap = argparse.ArgumentParser(description="jev-platinum bridge")
-    ap.add_argument("--rom", default="rom/3541 - Pokemon Platinum Version (US)(XenoPhobia).nds")
+    ap.add_argument("--rom", default=next(iter(sorted(glob.glob("rom/*.nds"))), "rom/platinum.nds"), help="your own copy of the game, US version (default: the .nds in rom/)")
     ap.add_argument("--port", type=int, default=7790)
     ap.add_argument("--headless", action="store_true", help="no SDL window (frames will be blank without Xvfb)")
     ap.add_argument("--load-state", dest="load_state", help="savestate file to load at boot")
